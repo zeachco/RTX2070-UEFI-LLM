@@ -34,6 +34,11 @@ Out, with reasons:
 - Dev machine: `192.168.99.2/24`, internet kept on another interface.
 - QEMU: `-device e1000 -netdev user,hostfwd=tcp:127.0.0.1:8080-:80`;
   the admin page is at `http://127.0.0.1:8080`.
+- The dev machine also forwards and NATs `192.168.99.0/24` out of its WiFi
+  uplink (`scripts/setup-eth-share.sh`), so the spare PC can reach the
+  internet when it needs to — for example to fetch the GSP firmware or the
+  model file. The spare PC's default route is then `192.168.99.2`. The app
+  itself never needs this.
 
 ## The NIC
 
