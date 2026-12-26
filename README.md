@@ -45,6 +45,13 @@ Run it in QEMU (serial output on stdout):
 scripts/qemu-boot.sh
 ```
 
+Write it to a USB stick for the real PC (erases the stick; give the whole
+disk, not a partition):
+
+```sh
+scripts/make-usb.sh /dev/sdX
+```
+
 ## Rules
 
 See `specs/000-rules.md`. Short version: no VBIOS/EEPROM/UEFI-variable/voltage/
