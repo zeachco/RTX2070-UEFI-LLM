@@ -23,6 +23,10 @@ size.
 ## Interface
 
 - `crates/gguf`:
+  - A small hand-written `Read` trait in the crate, mirroring
+    `core::io::Read` (which is still unstable on the pinned stable
+    toolchain). The parser API takes this trait. When `core_io` stabilises,
+    the trait becomes an alias and the API does not change.
   - `GgufFile::open(reader) -> GgufFile` — header, endianness, version.
   - `GgufFile::metadata() -> &Metadata` — key/value pairs (architecture,
     layer count, head config, rope params, tokenizer, chat template).
