@@ -39,6 +39,11 @@ Out, with reasons:
   internet when it needs to — for example to fetch the GSP firmware or the
   model file. The spare PC's default route is then `192.168.99.2`. The app
   itself never needs this.
+- The spare PC can also netboot the app over this link:
+  `scripts/setup-pxe.sh` runs dnsmasq (DHCP `192.168.99.0/24` range
+  `.100`–`.150` plus TFTP) on the port and serves `boot.efi` as
+  `bootx64.efi`. PXE needs DHCP, so this is the documented exception to
+  static addressing; the app itself still configures its IP statically.
 
 ## The NIC
 
