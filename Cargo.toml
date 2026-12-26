@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# `boot` links only for x86_64-unknown-uefi, so a plain `cargo build` must not
+# try to link it for the host. Build it with:
+#   cargo build -p boot --release --target x86_64-unknown-uefi
+default-members = ["crates/platform", "crates/gpu", "crates/compute", "crates/gguf", "crates/infer", "crates/agent", "crates/verify"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/zeachco/metal-RTX2070-runner"
+
+[profile.release]
+# Debug info survives into the .efi for post-mortem QEMU sessions.
+debug = 1

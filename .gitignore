@@ -1,0 +1,5 @@
+/target
+/build
+*.efi
+*.img
+docs/traces/*.raw
