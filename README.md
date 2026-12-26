@@ -18,6 +18,7 @@ or together with its code. Read `specs/README.md` first.
 | `crates/gguf` | GGUF model file parser (workstream C) | `specs/090-inference.md` |
 | `crates/infer` | Tokenizer, KV cache, Qwen3.5 layers (phase 9, workstream C) | `specs/090-inference.md` |
 | `crates/agent` | Chat over serial, tool-call parsing, in-memory tools (phase 10) | `specs/100-agent.md` |
+| `crates/net` | e1000 NIC driver, smoltcp, tiny web admin (phase 11, workstream E) | `specs/110-network.md` |
 | `crates/verify` | Reference traces and review tooling for every hardware write (workstream D) | `specs/000-rules.md` |
 | `tools/` | Host scripts (hardware recording) | |
 | `scripts/` | Build and QEMU test scripts | |

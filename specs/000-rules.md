@@ -34,6 +34,8 @@ order. Out: any technical design (the phase specs own that).
   `gguf`, `infer`.
 - **D, verification**: reference traces, tests, and review of every hardware
   write. Crate `verify`, `tools/`, `docs/traces/`.
+- **E, network** (added beyond the plan): the Ethernet link and the web
+  admin. Crate `net`. Independent of the GPU phases.
 
 ## Phase order
 
@@ -54,6 +56,7 @@ Phase 8 and 9 work can start on Linux after phase 0 is recorded. Phases 4 to
 | 8. Math kernels | `080-math-kernels.md` | C | Matches CPU reference |
 | 9. Inference | `090-inference.md` | C | Output matches llama.cpp |
 | 10. Agent | `100-agent.md` | — | One tool call works end to end |
+| 11. Network | `110-network.md` | E | Web admin reachable from the dev machine |
 
 ## Key decisions (from the plan)
 

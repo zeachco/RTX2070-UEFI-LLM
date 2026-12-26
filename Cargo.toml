@@ -4,7 +4,7 @@ members = ["crates/*"]
 # `boot` links only for x86_64-unknown-uefi, so a plain `cargo build` must not
 # try to link it for the host. Build it with:
 #   cargo build -p boot --release --target x86_64-unknown-uefi
-default-members = ["crates/platform", "crates/gpu", "crates/compute", "crates/gguf", "crates/infer", "crates/agent", "crates/verify"]
+default-members = ["crates/platform", "crates/gpu", "crates/compute", "crates/gguf", "crates/infer", "crates/agent", "crates/net", "crates/verify"]
 
 [workspace.package]
 edition = "2024"
