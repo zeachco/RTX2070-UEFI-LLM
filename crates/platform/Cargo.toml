@@ -6,4 +6,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-uefi = "0.42.0"
+# Source of every UEFI interface used here: the crate docs and source of
+# this exact version (see specs/010-boot.md, Sources).
+uefi = { version = "0.42.0", features = ["alloc"] }

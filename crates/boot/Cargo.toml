@@ -6,4 +6,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-uefi = "0.42.0"
+platform = { path = "../platform" }
+# Features (recommended set for a UEFI image, per the uefi crate docs):
+# - alloc:             find_handles and friends
+# - global_allocator:  UEFI pool allocator as the Rust global allocator
+# - logger:            log adapter writing to the UEFI text console
+# - panic_handler:     default panic handler
+uefi = { version = "0.42.0", features = [
+    "alloc",
+    "global_allocator",
+    "logger",
+    "panic_handler",
+] }

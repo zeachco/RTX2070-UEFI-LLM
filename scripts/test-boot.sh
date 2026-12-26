@@ -1,0 +1,29 @@
+#!/bin/sh
+# Build the UEFI app, run it in QEMU headless with the serial port on a
+# log file, and check the phase 1 banner. Exits non-zero on failure.
+# Spec: specs/010-boot.md (acceptance 2).
+set -eu
+cd "$(dirname "$0")/.."
+
+cargo build -p boot --release --target x86_64-unknown-uefi
+
+mkdir -p build/efi/EFI/BOOT
+cp target/x86_64-unknown-uefi/release/boot.efi build/efi/EFI/BOOT/BOOTX64.EFI
+cp -f /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd build/OVMF_VARS.fd
+
+set +e
+timeout 120 qemu-system-x86_64 \
+	-machine q35 -m 1G \
+	-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
+	-drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
+	-drive format=raw,file=fat:rw:build/efi \
+	-display none -serial stdio -no-reboot \
+	>build/serial.log 2>&1
+rc=$?
+set -e
+
+echo "qemu exit code: $rc (log: build/serial.log)"
+[ "$rc" -eq 0 ] || { echo "FAIL: QEMU did not exit cleanly"; exit 1; }
+grep -q "phase 1: hello over serial" build/serial.log \
+	|| { echo "FAIL: banner not found on serial"; exit 1; }
+echo "PASS: banner on serial, clean shutdown"
