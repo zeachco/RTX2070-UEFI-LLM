@@ -6,5 +6,6 @@
 
 extern crate alloc;
 
+pub mod baremetal;
 pub mod pci;
 pub mod serial;

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the UEFI app, run it in QEMU headless with the serial port on a
-# log file, and check the banner, the allocator smoke test, and the PCI
-# scan. Exits non-zero on failure.
+# log file, and check the banner, the allocator smoke test, the PCI scan,
+# and the line proving the app kept running after it exited boot services.
+# Exits non-zero on failure.
 # Specs: specs/010-boot.md (acceptance 2, 4), specs/020-pcie.md (acceptance 1).
 set -eu
 cd "$(dirname "$0")/.."
@@ -35,4 +36,6 @@ grep -q "vendor=" build/serial.log \
 	|| { echo "FAIL: no pci devices listed"; exit 1; }
 grep -q "size=0x" build/serial.log \
 	|| { echo "FAIL: no BAR sizes reported"; exit 1; }
-echo "PASS: banner + allocator + pci scan + BARs on serial, clean shutdown"
+grep -q "exited boot services" build/serial.log \
+	|| { echo "FAIL: boot-services exit line not found"; exit 1; }
+echo "PASS: banner + allocator + pci + BARs + bare-metal exit on serial, clean shutdown"

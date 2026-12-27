@@ -115,27 +115,57 @@ fn main() -> Status {
     // Serial first, UEFI text console (framebuffer) as fallback
     // (specs/000-rules.md, key decisions).
     let mut port = platform::serial::open();
-    let mut say = |s: &str| match port.as_mut() {
-        Some(port) => port.write_str(s),
-        None => uefi::print!("{s}"),
-    };
 
-    say(BANNER);
+    // All firmware-dependent work happens inside this block. When the block
+    // ends the `say` closure (which borrows `port` mutably) is dropped,
+    // releasing the borrow so `port` can be closed before the exit below.
+    {
+        let mut say = |s: &str| match port.as_mut() {
+            Some(port) => port.write_str(s),
+            None => uefi::print!("{s}"),
+        };
 
-    // Increment 2: prove the allocator under heavy use before shutdown.
-    allocator_smoke_test(&mut say);
+        say(BANNER);
 
-    // Phase 2: find the GPU on the PCI bus and size its BARs.
-    pci_scan(&mut say);
+        // Increment 2: prove the allocator under heavy use.
+        allocator_smoke_test(&mut say);
 
-    // Hold the output readable before shutdown (source: uefi 0.42
-    // `src/boot.rs`, `stall`).
-    say(HOLD_MESSAGE);
-    boot::stall(HOLD);
+        // Phase 2: find the GPU on the PCI bus and size its BARs.
+        pci_scan(&mut say);
 
-    // Clean shutdown so QEMU exits (source: uefi 0.42 `src/runtime/mod.rs`,
-    // doc example of `reset`).
+        // Hold the output readable before the hand-over (source: uefi 0.42
+        // `src/boot.rs`, `stall`).
+        say(HOLD_MESSAGE);
+        boot::stall(HOLD);
+    }
+
+    // Phase 1 increment 4 (specs/010-boot.md): leave the firmware behind.
+    // Close the serial protocol first so no boot-services reference remains
+    // (the exit_boot_services safety contract). Closing before the exit is
+    // the clean path; the crate also makes a late drop a no-op.
+    drop(port);
+
+    // Exit boot services. The crate retrieves the memory map, passes the
+    // current key (retrying once on failure), and disables the logger and
+    // allocator via `helpers::exit` (source: uefi 0.42 `src/boot.rs`,
+    // `exit_boot_services`). If it fails, the crate resets the machine itself.
+    let _memory_map = unsafe { boot::exit_boot_services(None) };
+
+    // Mask interrupts at once. Firmware interrupt handlers may no longer be
+    // present after the exit, so a stray timer tick must not vector into them.
+    // Interrupts stay masked until later code builds its own IDT.
+    platform::baremetal::cli();
+
+    // From here there is no firmware, no allocator, no console protocol — only
+    // hardware and runtime services. Prove the app runs its own code by
+    // writing straight to the UART (source: specs/010-boot.md acceptance 4).
+    platform::baremetal::write_com1(b"phase 1: exited boot services, running on own code\n");
+
+    // Runtime services survive the exit. Shut down so QEMU exits (source: uefi
+    // 0.42 `src/runtime/mod.rs`, `reset`). `reset` returns `()`, so if the
+    // firmware did not actually reset, halt here instead of falling through.
     runtime::reset(runtime::ResetType::SHUTDOWN, Status::SUCCESS, None);
-
-    Status::SUCCESS
+    loop {
+        core::hint::spin_loop();
+    }
 }
