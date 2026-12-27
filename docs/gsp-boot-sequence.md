@@ -1,9 +1,9 @@
 # GSP boot sequence — Turing (TU104, RTX 2070)
 
-Status: first draft, research phase. This is the gate document for the GPU
-work: per the project plan, no phase 4 (GSP boot) code is written before this
-document exists. Every step cites a source. Items that still need a primary
-source are marked **[verify]** and must be resolved before code.
+Status: research draft, registers resolved. This is the gate document for the
+GPU work: per the project plan, no phase 4 (GSP boot) code is written before
+this document exists. Every step cites a source. Items that still need a
+primary source are marked **[verify]** and must be resolved before code.
 
 ## Purpose
 
@@ -59,9 +59,16 @@ TU104 observation (open-iov, driver 570.144).
 
 Prerequisite (before `kgspBootstrap_TU102`): the boot binary and the GSP-RM
 image are already placed, and the WPR2 (Write-Protected Region 2) metadata is
-prepared, by `kgspPopulateWprMeta_TU102`. **[verify]** the exact WPR2 carve
-and BAR0 descriptor writes from `kgspPopulateWprMeta_TU102` and the WPR
-management doc.
+prepared by `kgspPopulateWprMeta_TU102`. That function lays out the
+`GspFwWprMetaV1` struct top-down in VRAM: usable FB size, VGA workspace,
+VBIOS-reserved range, then (from the top, 128K-aligned, minus an end margin)
+the FRTS region (`frtsOffset`), the boot binary (`bootBinOffset`, 4K-aligned,
+size = `gspRmBootUcodeSize`), and the GSP-RM firmware ELF (`gspFwOffset`,
+64K-aligned), plus the system-memory addresses of both images. The WPR2 window
+itself is described to the GPU through the BAR0 registers
+`NV_PFB_PRI_MMU_WPR2_ADDR_HI/LO`. **[verify]** the exact carve arithmetic and
+the descriptor-write order from the full `kgspPopulateWprMeta_TU102` (the tail
+was truncated during extraction).
 
 Then, in order:
 
@@ -76,16 +83,17 @@ Then, in order:
    Source: `kgspBootstrap_TU102`; open-iov step 2 ("FWSEC: verify firmware
    signatures and program FRTS, errorCode = 0").
 
-3. **Reset into the RISC-V core.** `kflcnResetIntoRiscv_HAL`.
-   Source: `kgspBootstrap_TU102`.
+3. **Reset into the RISC-V core.** `kflcnResetIntoRiscv_HAL` (uses
+   `NV_PGSP_FALCON_ENGINE`, offset `0x1103c0`, reset bit 0).
+   Source: `kgspBootstrap_TU102`; `turing/tu102/dev_gsp.h`.
 
 4. **Point the core at its init arguments (mailbox write).**
    `kgspProgramLibosBootArgsAddr_TU102` writes the GPU-physical address of the
    init-arguments descriptor into two BAR0 mailbox registers: the low 32 bits
-   to `NV_PGSP_FALCON_MAILBOX0`, the high 32 bits to `NV_PGSP_FALCON_MAILBOX1`.
-   Source: `kgspProgramLibosBootArgsAddr_TU102` in `kernel_gsp_tu102.c`.
-   **[verify]** the BAR0 offsets of `NV_PGSP_FALCON_MAILBOX0/1` from the RM
-   class headers.
+   to `NV_PGSP_FALCON_MAILBOX0` (`0x110040`), the high 32 bits to
+   `NV_PGSP_FALCON_MAILBOX1` (`0x110044`).
+   Source: `kgspProgramLibosBootArgsAddr_TU102` in `kernel_gsp_tu102.c`;
+   offsets from `turing/tu102/dev_gsp.h`.
 
 5. **Booter Load.** `kgspExecuteBooterLoad_HAL(args)`. The boot ROM loads the
    signed RISC-V image into WPR2. For a normal boot the argument is the WPR
@@ -97,15 +105,18 @@ Then, in order:
 6. **Start the RISC-V core (FALCON_OS write).**
    `kflcnRegWrite_HAL(NV_PFALCON_FALCON_OS, pRiscvDesc->appVersion)`. Writing
    the OS register with the ucode's app version starts the core.
-   Source: `kgspBootstrap_TU102`.
-   **[verify]** the BAR0 offset of `NV_PFALCON_FALCON_OS` and the meaning of
-   `appVersion` in `RM_RISCV_UCODE_DESC`.
+   Source: `kgspBootstrap_TU102`. Offset: `NV_PFALCON_FALCON_OS = 0x80`
+   (falcon-block offset, `turing/tu102/dev_falcon_v4.h`). The GSP falcon block
+   base is 0x110000 (derived: PGSP MAILBOX0 0x110040 minus falcon MAILBOX0
+   0x40), so the absolute address is `0x110080`. The meaning of `appVersion`
+   in `RM_RISCV_UCODE_DESC` is still **[verify]**.
 
 7. **Check the core started.** If `kflcnIsRiscvActive_HAL` (or the processor
    is suspended — MAILBOX0 bit `0x80000000`), the core is up; otherwise the
    boot failed ("Failed to boot GSP").
    Source: `kgspBootstrap_TU102`; open-iov reports `RISCV_STATUS = 0x35` for
-   an active core. **[verify]** the status register and the `0x35` value.
+   an active core. **[verify]** which register holds the status (it is not in
+   `dev_gsp.h`).
 
 8. **Bring GSP-RM up (normal boot).** Link the RPC status queue
    (`GspStatusQueueInit`), then send the init RPCs (`kgspSendInitRpcs`):
@@ -114,26 +125,45 @@ Then, in order:
    `GSP_INIT_DONE` (`0x1001`).
    Source: `kgspBootstrap_TU102`; open-iov step 4.
    **[verify]** the RPC message format and event codes from the GSP-RM
-   headers (`inc_tu10x.h`, `va_gsp.h` or similar).
+   headers.
 
 After step 8 the GSP is running GSP-RM and the host talks to it over the RPC
 command/status queues. Bringing up those queues is a separate spec
 (`specs/060-channels.md`).
 
-## Key registers and structures (to pin down before code)
+## Key registers (Turing TU102/TU104)
 
-Names below are from `kernel_gsp_tu102.c`. BAR0 offsets must be read from the
-RM class headers before any code is written. **[verify]** each offset.
+BAR0 offsets resolved from NVIDIA's published Turing headers:
+`src/common/inc/swref/published/turing/tu102/dev_gsp.h` (GSP block) and
+`.../turing/tu102/dev_falcon_v4.h` (falcon class). The GSP register block
+(NV_PGSP) spans BAR0 `0x110000`-`0x113fff`.
 
-- `NV_PGSP_FALCON_MAILBOX0`, `NV_PGSP_FALCON_MAILBOX1` — init-args address.
-- `NV_PFALCON_FALCON_OS` — start the RISC-V core (written with appVersion).
-- RISC-V status register — `0x35` = active (open-iov). **[verify]** name/offset.
-- `NV_PGSP_FALCON_MAILBOX0` bit `0x80000000` — processor suspended flag.
+| Register | Offset | Purpose | Source |
+|---|---|---|---|
+| `NV_PGSP_FALCON_MAILBOX0` | `0x110040` | init-args address, low 32 bits | dev_gsp.h |
+| `NV_PGSP_FALCON_MAILBOX1` | `0x110044` | init-args address, high 32 bits | dev_gsp.h |
+| `NV_PGSP_FALCON_ENGINE` | `0x1103c0` | core reset (bit 0: 1 = in reset) | dev_gsp.h |
+| `NV_PFALCON_FALCON_OS` | `0x80` falcon / `0x110080` BAR0 | start the RISC-V core (appVersion) | dev_falcon_v4.h |
+| `NV_PGSP_QUEUE_HEAD/TAIL(i)` | `0x110c00 + i*8` / `+4` | RPC queue pointers (channels spec) | dev_gsp.h |
+| `NV_PGSP_MSGQ_HEAD/TAIL(i)` | `0x110c80 + i*8` / `+4` | message queue pointers | dev_gsp.h |
+
+Notes:
+- `NV_PFALCON_FALCON_OS = 0x80` is a falcon-block offset. The same header
+  gives falcon MAILBOX0 = 0x40, and the PGSP MAILBOX0 is 0x110040, so the GSP
+  falcon block base is 0x110040 - 0x40 = 0x110000, and the absolute FALCON_OS
+  address is `0x110080`. Derived from two agreeing headers; confirm against
+  the HAL's base arithmetic when coding.
+- RISC-V "active" status: open-iov observed `RISCV_STATUS = 0x35`, but no such
+  register is defined in `dev_gsp.h`; the driver checks via
+  `kflcnIsRiscvActive_HAL`. **[verify]** which register holds the status.
+- `NV_PGSP_FALCON_MAILBOX0` bit `0x80000000` = processor suspended flag
+  (from the suspend check in `kgspBootstrap_TU102`).
 
 Structures:
 
 - `RM_RISCV_UCODE_DESC` — boot ucode descriptor (`.appVersion`).
-- WPR metadata (`WprMetaV1`, `.frtsOffset`) — protected-region layout.
+- WPR metadata (`GspFwWprMetaV1`: `.frtsOffset`, `.bootBinOffset`,
+  `.gspFwOffset`) — protected-region layout.
 - Libos init-arguments descriptor — its physical address goes in the mailbox.
 - RPC message queue (command + status queues).
 
@@ -146,9 +176,11 @@ Structures:
 
 ## Open questions (resolve before phase 4 code)
 
-1. Exact BAR0 offsets for every register above (from RM class headers).
-2. WPR2 carve-out: which VRAM range, which BAR0 descriptor writes
-   (`kgspPopulateWprMeta_TU102`).
+1. ~~Exact BAR0 offsets~~ — resolved for MAILBOX0/1, FALCON_ENGINE, the queue
+   registers, and FALCON_OS (absolute `0x110080`, derived; see table).
+   Remaining: the RISC-V status register.
+2. WPR2 carve: struct layout is known (see prerequisite). Remaining: exact
+   arithmetic and descriptor-write order from the full `kgspPopulateWprMeta_TU102`.
 3. How a bare-metal app obtains and places `gsp_tu10x.bin` (the OS driver uses
    a firmware loader; we have none).
 4. The RPC message format and the init RPC sequence (`kgspSendInitRpcs`).
@@ -165,6 +197,9 @@ Structures:
   `kgspBootstrap_TU102`, `kgspProgramLibosBootArgsAddr_TU102`,
   `kgspPrepareForBootstrap_TU102`, `kgspPopulateWprMeta_TU102`. Upstream
   `main`; re-verify against the driver version we pin.
+- NVIDIA `open-gpu-kernel-modules`, published Turing register headers:
+  `src/common/inc/swref/published/turing/tu102/dev_gsp.h` (GSP block offsets)
+  and `.../turing/tu102/dev_falcon_v4.h` (falcon class, FALCON_OS offset).
 - open-iov, `docs/03-architecture/03-gsp-and-gsp-rm.md`: TU104 GSP boot
   handshake observed on driver 570.144 (WPR2, FWSEC, SEC2 Booter, RISC-V
   start, `RISCV_STATUS`, event codes).
