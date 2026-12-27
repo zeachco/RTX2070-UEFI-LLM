@@ -26,4 +26,6 @@ echo "qemu exit code: $rc (log: build/serial.log)"
 [ "$rc" -eq 0 ] || { echo "FAIL: QEMU did not exit cleanly"; exit 1; }
 grep -q "phase 1: hello over serial" build/serial.log \
 	|| { echo "FAIL: banner not found on serial"; exit 1; }
-echo "PASS: banner on serial, clean shutdown"
+grep -q "allocator smoke test" build/serial.log \
+	|| { echo "FAIL: allocator smoke test line not found"; exit 1; }
+echo "PASS: banner + allocator smoke test on serial, clean shutdown"
