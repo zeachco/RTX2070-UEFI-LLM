@@ -111,12 +111,15 @@ Then, in order:
    0x40), so the absolute address is `0x110080`. The meaning of `appVersion`
    in `RM_RISCV_UCODE_DESC` is still **[verify]**.
 
-7. **Check the core started.** If `kflcnIsRiscvActive_HAL` (or the processor
-   is suspended — MAILBOX0 bit `0x80000000`), the core is up; otherwise the
-   boot failed ("Failed to boot GSP").
-   Source: `kgspBootstrap_TU102`; open-iov reports `RISCV_STATUS = 0x35` for
-   an active core. **[verify]** which register holds the status (it is not in
-   `dev_gsp.h`).
+7. **Check the core started.** `kflcnIsRiscvActive_TU102` reads
+   `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` (offset `0x240`,
+   `turing/tu102/dev_riscv_pri.h`) and tests bit 0 (`ACTIVE_STAT`); bit set =
+   core active. If active (or the processor is suspended — MAILBOX0 bit
+   `0x80000000`), the core is up; otherwise the boot failed ("Failed to boot
+   GSP"). open-iov observed the value `0x35` (bit 0 set = active).
+   Source: `kflcnIsRiscvActive_TU102` in `kernel_falcon_tu102.c`;
+   `turing/tu102/dev_riscv_pri.h`. **[verify]** the PRISCV block base (whether
+   `0x240` is absolute or block-relative).
 
 8. **Bring GSP-RM up (normal boot).** Link the RPC status queue
    (`GspStatusQueueInit`), then send the init RPCs (`kgspSendInitRpcs`):
@@ -146,6 +149,7 @@ BAR0 offsets resolved from NVIDIA's published Turing headers:
 | `NV_PFALCON_FALCON_OS` | `0x80` falcon / `0x110080` BAR0 | start the RISC-V core (appVersion) | dev_falcon_v4.h |
 | `NV_PGSP_QUEUE_HEAD/TAIL(i)` | `0x110c00 + i*8` / `+4` | RPC queue pointers (channels spec) | dev_gsp.h |
 | `NV_PGSP_MSGQ_HEAD/TAIL(i)` | `0x110c80 + i*8` / `+4` | message queue pointers | dev_gsp.h |
+| `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` | `0x240` (PRISCV block) | core active: bit 0 set = active | dev_riscv_pri.h |
 
 Notes:
 - `NV_PFALCON_FALCON_OS = 0x80` is a falcon-block offset. The same header
@@ -153,9 +157,10 @@ Notes:
   falcon block base is 0x110040 - 0x40 = 0x110000, and the absolute FALCON_OS
   address is `0x110080`. Derived from two agreeing headers; confirm against
   the HAL's base arithmetic when coding.
-- RISC-V "active" status: open-iov observed `RISCV_STATUS = 0x35`, but no such
-  register is defined in `dev_gsp.h`; the driver checks via
-  `kflcnIsRiscvActive_HAL`. **[verify]** which register holds the status.
+- RISC-V "active" status: `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` at
+  offset `0x240` (`turing/tu102/dev_riscv_pri.h`); bit 0 (`ACTIVE_STAT`) set =
+  active. `kflcnIsRiscvActive_TU102` reads it via `kflcnRiscvRegRead_HAL`.
+  open-iov observed value `0x35`. **[verify]** the PRISCV block base.
 - `NV_PGSP_FALCON_MAILBOX0` bit `0x80000000` = processor suspended flag
   (from the suspend check in `kgspBootstrap_TU102`).
 
@@ -177,8 +182,9 @@ Structures:
 ## Open questions (resolve before phase 4 code)
 
 1. ~~Exact BAR0 offsets~~ — resolved for MAILBOX0/1, FALCON_ENGINE, the queue
-   registers, and FALCON_OS (absolute `0x110080`, derived; see table).
-   Remaining: the RISC-V status register.
+   registers, FALCON_OS (absolute `0x110080`, derived), and the RISC-V status
+   register (`NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS`, `0x240`). Remaining
+   for this item: confirm the PRISCV and PGSP block bases when coding.
 2. WPR2 carve: struct layout is known (see prerequisite). Remaining: exact
    arithmetic and descriptor-write order from the full `kgspPopulateWprMeta_TU102`.
 3. How a bare-metal app obtains and places `gsp_tu10x.bin` (the OS driver uses
@@ -198,8 +204,11 @@ Structures:
   `kgspPrepareForBootstrap_TU102`, `kgspPopulateWprMeta_TU102`. Upstream
   `main`; re-verify against the driver version we pin.
 - NVIDIA `open-gpu-kernel-modules`, published Turing register headers:
-  `src/common/inc/swref/published/turing/tu102/dev_gsp.h` (GSP block offsets)
-  and `.../turing/tu102/dev_falcon_v4.h` (falcon class, FALCON_OS offset).
+  `src/common/inc/swref/published/turing/tu102/dev_gsp.h` (GSP block offsets),
+  `.../turing/tu102/dev_falcon_v4.h` (falcon class, FALCON_OS), and
+  `.../turing/tu102/dev_riscv_pri.h` (RISC-V status). The active check is
+  `kflcnIsRiscvActive_TU102` in
+  `src/nvidia/src/kernel/gpu/falcon/arch/turing/kernel_falcon_tu102.c`.
 - open-iov, `docs/03-architecture/03-gsp-and-gsp-rm.md`: TU104 GSP boot
   handshake observed on driver 570.144 (WPR2, FWSEC, SEC2 Booter, RISC-V
   start, `RISCV_STATUS`, event codes).
