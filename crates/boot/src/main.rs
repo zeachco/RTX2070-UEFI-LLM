@@ -9,7 +9,7 @@
 //! Increment 2: run an allocation-heavy smoke test through the global
 //! allocator before shutting down.
 //!
-//! Phase 2 increment 1: walk the PCI bus and print every device found
+//! Phase 2: walk the PCI bus, print every device found, and size its BARs
 //! (specs/020-pcie.md).
 
 extern crate alloc;
@@ -68,8 +68,9 @@ fn allocator_smoke_test(say: &mut dyn FnMut(&str)) {
     }
 }
 
-/// Phase 2 increment 1 (specs/020-pcie.md): walk the PCI bus over the
-/// CF8/CFC config ports and print every device found, flagging NVIDIA GPUs.
+/// Phase 2 (specs/020-pcie.md): walk the PCI bus over the CF8/CFC config
+/// ports, print every device found (flagging NVIDIA GPUs), and size and
+/// print each device's BARs.
 fn pci_scan(say: &mut dyn FnMut(&str)) {
     let devices = platform::pci::enumerate();
     say(&alloc::format!("pci: found {} device(s)\n", devices.len()));
@@ -83,6 +84,25 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
             "pci: {:02x}:{:02x}.{} vendor={:04x} device={:04x}{}\n",
             d.bus, d.dev, d.func, d.vendor, d.device, gpu
         ));
+        // Increment 2: size and print each BAR of this device.
+        for bar in platform::pci::read_bars(d.bus, d.dev, d.func) {
+            let kind = if bar.is_io {
+                "io"
+            } else if bar.is_64bit {
+                "mem64"
+            } else {
+                "mem32"
+            };
+            let pref = if bar.prefetchable {
+                " prefetchable"
+            } else {
+                ""
+            };
+            say(&alloc::format!(
+                "    bar{}: {} base=0x{:x} size=0x{:x}{}\n",
+                bar.index, kind, bar.base, bar.size, pref
+            ));
+        }
     }
 }
 
@@ -105,7 +125,7 @@ fn main() -> Status {
     // Increment 2: prove the allocator under heavy use before shutdown.
     allocator_smoke_test(&mut say);
 
-    // Phase 2 increment 1: find the GPU on the PCI bus.
+    // Phase 2: find the GPU on the PCI bus and size its BARs.
     pci_scan(&mut say);
 
     // Hold the output readable before shutdown (source: uefi 0.42

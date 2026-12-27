@@ -136,3 +136,101 @@ pub fn enumerate() -> Vec<PciDevice> {
     }
     found
 }
+
+/// One BAR (base address register) of a PCI function.
+///
+/// Source: PCI spec BAR layout; Linux `drivers/pci/probe.c`.
+#[derive(Clone, Copy)]
+pub struct Bar {
+    /// BAR slot index (0..=5).
+    pub index: u8,
+    /// Physical base address, from the saved BAR value.
+    pub base: u64,
+    /// Size in bytes, from the write-then-read probe.
+    pub size: u64,
+    /// True for an I/O-space BAR; false for a memory BAR.
+    pub is_io: bool,
+    /// True for a 64-bit BAR, which occupies two slots.
+    pub is_64bit: bool,
+    /// True for a prefetchable memory BAR.
+    pub prefetchable: bool,
+}
+
+/// Read and size every BAR of one function.
+///
+/// Sizing is the standard write-then-read probe: save the BAR, write all
+/// ones, read back the size mask, then restore. A 64-bit BAR is probed
+/// across both of its slots. Source: PCI spec BAR sizing; Linux
+/// `drivers/pci/probe.c` (`__pci_read_bases`).
+pub fn read_bars(bus: u8, dev: u8, func: u8) -> Vec<Bar> {
+    let mut bars = Vec::new();
+    let mut slot = 0u8;
+    while slot < 6 {
+        let off = 0x10 + u16::from(slot) * 4;
+        let orig = config_read(bus, dev, func, off);
+        if orig == 0 {
+            slot += 1; // empty BAR
+            continue;
+        }
+        if orig & 1 != 0 {
+            // I/O-space BAR: bits 15:0 hold the address, bit 0 is the type.
+            let base = u64::from(orig & 0xFFFF);
+            config_write(bus, dev, func, off, 0xFFFF_FFFF);
+            let probe = config_read(bus, dev, func, off);
+            config_write(bus, dev, func, off, orig);
+            let masked = probe & 0xFFFF_FFFC; // clear type + reserved bits
+            let size = u64::from((!masked).wrapping_add(1) & 0xFFFF);
+            bars.push(Bar {
+                index: slot,
+                base,
+                size,
+                is_io: true,
+                is_64bit: false,
+                prefetchable: false,
+            });
+            slot += 1;
+        } else {
+            // Memory BAR. Bits 2:1 give the type; bit 3 is prefetchable.
+            let is_64bit = ((orig >> 1) & 0x3) == 0x2;
+            let prefetchable = orig & 0x8 != 0;
+            let base_lo = u64::from(orig & 0xFFFF_FFF0);
+            if is_64bit {
+                let orig_hi = config_read(bus, dev, func, off + 4);
+                let base = (u64::from(orig_hi) << 32) | base_lo;
+                config_write(bus, dev, func, off, 0xFFFF_FFFF);
+                config_write(bus, dev, func, off + 4, 0xFFFF_FFFF);
+                let probe_lo = config_read(bus, dev, func, off);
+                let probe_hi = config_read(bus, dev, func, off + 4);
+                config_write(bus, dev, func, off, orig);
+                config_write(bus, dev, func, off + 4, orig_hi);
+                let probe =
+                    (u64::from(probe_hi) << 32) | u64::from(probe_lo & 0xFFFF_FFF0);
+                let size = (!probe).wrapping_add(1);
+                bars.push(Bar {
+                    index: slot,
+                    base,
+                    size,
+                    is_io: false,
+                    is_64bit: true,
+                    prefetchable,
+                });
+                slot += 2; // a 64-bit BAR takes two slots
+            } else {
+                config_write(bus, dev, func, off, 0xFFFF_FFFF);
+                let probe = config_read(bus, dev, func, off);
+                config_write(bus, dev, func, off, orig);
+                let size = u64::from((!(probe & 0xFFFF_FFF0)).wrapping_add(1));
+                bars.push(Bar {
+                    index: slot,
+                    base: base_lo,
+                    size,
+                    is_io: false,
+                    is_64bit: false,
+                    prefetchable,
+                });
+                slot += 1;
+            }
+        }
+    }
+    bars
+}

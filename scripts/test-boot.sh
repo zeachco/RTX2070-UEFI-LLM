@@ -33,4 +33,6 @@ grep -q "pci: found" build/serial.log \
 	|| { echo "FAIL: pci scan did not run"; exit 1; }
 grep -q "vendor=" build/serial.log \
 	|| { echo "FAIL: no pci devices listed"; exit 1; }
-echo "PASS: banner + allocator + pci scan on serial, clean shutdown"
+grep -q "size=0x" build/serial.log \
+	|| { echo "FAIL: no BAR sizes reported"; exit 1; }
+echo "PASS: banner + allocator + pci scan + BARs on serial, clean shutdown"
