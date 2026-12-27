@@ -33,3 +33,14 @@ stick for acceptance 3 of `specs/010-boot.md`.
   missing device all exit 1 before any write.
 - The stick is written and verified; the real-PC boot is not yet run
   (Oli runs acceptance 3).
+
+## Addendum — flashing the Samsung stick (2026-12-26, evening)
+
+Ran `scripts/make-usb.sh /dev/sda` on the Samsung Flash Drive FIT (60 GB)
+via pkexec, with the user's toolchain env exported so the script's cargo
+step was a no-op (root has no cargo on PATH by default — the first attempt
+stopped there, harmlessly, before any wipe). The stick held a NixOS
+installer image; it is erased. Verified after flashing: GPT + FAT32 ESP +
+`EFI/BOOT/BOOTX64.EFI`, 27136 bytes, the current phase 1 app with the
+5-second hold. The spare PC will boot it with the internal drives removed
+(plan rule: USB boot, no disks).
