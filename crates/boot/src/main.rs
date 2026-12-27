@@ -8,6 +8,9 @@
 //!
 //! Increment 2: run an allocation-heavy smoke test through the global
 //! allocator before shutting down.
+//!
+//! Phase 2 increment 1: walk the PCI bus and print every device found
+//! (specs/020-pcie.md).
 
 extern crate alloc;
 
@@ -65,6 +68,24 @@ fn allocator_smoke_test(say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Phase 2 increment 1 (specs/020-pcie.md): walk the PCI bus over the
+/// CF8/CFC config ports and print every device found, flagging NVIDIA GPUs.
+fn pci_scan(say: &mut dyn FnMut(&str)) {
+    let devices = platform::pci::enumerate();
+    say(&alloc::format!("pci: found {} device(s)\n", devices.len()));
+    for d in &devices {
+        let gpu = if d.vendor == platform::pci::VENDOR_NVIDIA {
+            "  <- NVIDIA GPU"
+        } else {
+            ""
+        };
+        say(&alloc::format!(
+            "pci: {:02x}:{:02x}.{} vendor={:04x} device={:04x}{}\n",
+            d.bus, d.dev, d.func, d.vendor, d.device, gpu
+        ));
+    }
+}
+
 #[entry]
 fn main() -> Status {
     // Sets up the global allocator (UEFI pool), the console logger, and the
@@ -83,6 +104,9 @@ fn main() -> Status {
 
     // Increment 2: prove the allocator under heavy use before shutdown.
     allocator_smoke_test(&mut say);
+
+    // Phase 2 increment 1: find the GPU on the PCI bus.
+    pci_scan(&mut say);
 
     // Hold the output readable before shutdown (source: uefi 0.42
     // `src/boot.rs`, `stall`).

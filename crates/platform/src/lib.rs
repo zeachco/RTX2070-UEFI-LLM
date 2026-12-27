@@ -4,4 +4,7 @@
 //!
 //! Each module is defined by a spec in `specs/`; the module doc says which.
 
+extern crate alloc;
+
+pub mod pci;
 pub mod serial;

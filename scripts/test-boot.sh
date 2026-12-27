@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the UEFI app, run it in QEMU headless with the serial port on a
-# log file, and check the phase 1 banner. Exits non-zero on failure.
-# Spec: specs/010-boot.md (acceptance 2).
+# log file, and check the banner, the allocator smoke test, and the PCI
+# scan. Exits non-zero on failure.
+# Specs: specs/010-boot.md (acceptance 2, 4), specs/020-pcie.md (acceptance 1).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -28,4 +29,8 @@ grep -q "phase 1: hello over serial" build/serial.log \
 	|| { echo "FAIL: banner not found on serial"; exit 1; }
 grep -q "allocator smoke test" build/serial.log \
 	|| { echo "FAIL: allocator smoke test line not found"; exit 1; }
-echo "PASS: banner + allocator smoke test on serial, clean shutdown"
+grep -q "pci: found" build/serial.log \
+	|| { echo "FAIL: pci scan did not run"; exit 1; }
+grep -q "vendor=" build/serial.log \
+	|| { echo "FAIL: no pci devices listed"; exit 1; }
+echo "PASS: banner + allocator + pci scan on serial, clean shutdown"
