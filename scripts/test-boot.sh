@@ -38,4 +38,6 @@ grep -q "size=0x" build/serial.log \
 	|| { echo "FAIL: no BAR sizes reported"; exit 1; }
 grep -q "exited boot services" build/serial.log \
 	|| { echo "FAIL: boot-services exit line not found"; exit 1; }
-echo "PASS: banner + allocator + pci + BARs + bare-metal exit on serial, clean shutdown"
+grep -q "gpu:" build/serial.log \
+	|| { echo "FAIL: gpu summary line not found"; exit 1; }
+echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit on serial, clean shutdown"

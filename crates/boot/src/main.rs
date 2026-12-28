@@ -104,6 +104,17 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
             ));
         }
     }
+
+    // One-line GPU summary, printed last. The full device list can overflow
+    // the firmware console's rows, so this single line is the durable answer
+    // to "was an NVIDIA card seen?".
+    match devices.iter().find(|d| d.vendor == platform::pci::VENDOR_NVIDIA) {
+        Some(gpu) => say(&alloc::format!(
+            "gpu: NVIDIA card found at {:02x}:{:02x}.{} (id {:04x}:{:04x})\n",
+            gpu.bus, gpu.dev, gpu.func, gpu.vendor, gpu.device
+        )),
+        None => say("gpu: no NVIDIA card found on the PCI bus\n"),
+    }
 }
 
 #[entry]
