@@ -71,10 +71,19 @@ pub fn outb(port: u16, value: u8) {
 /// before boot services were exited, and that hardware state survives the
 /// exit. Only the THR/THRE handshake is needed here.
 fn uart_putc(byte: u8) {
-    // Poll LSR.THRE until the holding register is empty. The asm read is
-    // re-executed every iteration (it has an output), so this is a real poll
-    // and not optimised away.
-    while (inb(COM1_LSR) & LSR_THRE) == 0 {
+    // Poll LSR.THRE until the holding register is empty, but only for a
+    // bounded number of iterations. On a machine with no UART at COM1 the
+    // status port may never report THRE; without this bound the app would
+    // spin here forever and never reach the shutdown. A real 16550 at 115200
+    // baud sets THRE again within a few thousand iterations, so the bound is
+    // only ever hit on absent or dead hardware, where the write below simply
+    // goes nowhere. The asm read is re-executed every iteration (it has an
+    // output), so this is a real poll and not optimised away.
+    const READY_TIMEOUT: u32 = 1_000_000;
+    for _ in 0..READY_TIMEOUT {
+        if (inb(COM1_LSR) & LSR_THRE) != 0 {
+            break;
+        }
         core::hint::spin_loop();
     }
     outb(COM1, byte);
