@@ -40,4 +40,9 @@ grep -q "exited boot services" build/serial.log \
 	|| { echo "FAIL: boot-services exit line not found"; exit 1; }
 grep -q "gpu:" build/serial.log \
 	|| { echo "FAIL: gpu summary line not found"; exit 1; }
-echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit on serial, clean shutdown"
+# Increment 4: the app's own IDT + PIC must have received at least 5 timer
+# ticks (it waits for 5 at ~100 Hz, bounded, then reports the count).
+ticks=$(grep -o "timer ticks: [0-9]*" build/serial.log | grep -o "[0-9]*" | head -1)
+[ "${ticks:-0}" -ge 5 ] \
+	|| { echo "FAIL: fewer than 5 timer ticks (got '${ticks:-none}')"; exit 1; }
+echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks on serial, clean shutdown"

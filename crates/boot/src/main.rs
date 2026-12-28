@@ -117,6 +117,23 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Print a decimal number on the raw UART without allocating (the global
+/// allocator is gone after the boot-services exit).
+fn write_dec(mut n: u64) {
+    if n == 0 {
+        platform::baremetal::write_com1(b"0");
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    platform::baremetal::write_com1(&buf[i..]);
+}
+
 #[entry]
 fn main() -> Status {
     // Sets up the global allocator (UEFI pool), the console logger, and the
@@ -171,6 +188,28 @@ fn main() -> Status {
     // hardware and runtime services. Prove the app runs its own code by
     // writing straight to the UART (source: specs/010-boot.md acceptance 4).
     platform::baremetal::write_com1(b"phase 1: exited boot services, running on own code\n");
+
+    // Increment 4 (specs/010-boot.md): arm the app's own IDT, PIC, and PIT.
+    // Interrupts stay masked until the `sti` below, so nothing can vector
+    // into the firmware's dead handlers while the IDT is being installed.
+    platform::interrupts::init();
+    platform::baremetal::write_com1(b"interrupts: IDT+PIC armed, PIT at ~100 Hz\n");
+    platform::baremetal::sti();
+
+    // Wait — bounded, so a machine without a ticking timer still reaches
+    // shutdown — for five ticks, then report the count on the raw UART.
+    // This is the acceptance-6 proof that timer ticks arrive.
+    const TICK_TARGET: usize = 5;
+    const WAIT_LIMIT: u64 = 1_000_000_000;
+    let mut spins: u64 = 0;
+    while platform::interrupts::ticks() < TICK_TARGET && spins < WAIT_LIMIT {
+        spins += 1;
+        core::hint::spin_loop();
+    }
+    let got = platform::interrupts::ticks();
+    platform::baremetal::write_com1(b"interrupts: timer ticks: ");
+    write_dec(got as u64);
+    platform::baremetal::write_com1(b"\n");
 
     // Runtime services survive the exit. Shut down so QEMU exits (source: uefi
     // 0.42 `src/runtime/mod.rs`, `reset`). `reset` returns `()`, so if the

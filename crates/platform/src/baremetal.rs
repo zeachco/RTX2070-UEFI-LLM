@@ -116,3 +116,36 @@ pub fn cli() {
         core::arch::asm!("cli", options(nomem, nostack));
     }
 }
+
+/// Unmask maskable hardware interrupts (x86 `sti`, set EFLAGS.IF).
+///
+/// Call after the IDT and PIC are installed so timer ticks can be delivered.
+/// Source: Intel SDM, `STI — Set Interrupt Flag`. The app runs at CPL 0.
+pub fn sti() {
+    // SAFETY: CPL 0 permits `sti`. It changes EFLAGS.IF (so no
+    // `preserves_flags`) and touches no memory or stack.
+    unsafe {
+        core::arch::asm!("sti", options(nomem, nostack));
+    }
+}
+
+/// Read the current code-segment (CS) selector.
+///
+/// The selector names the kernel code segment in the loaded GDT. The IDT
+/// gates built later reuse it, so an interrupt loads a valid code segment
+/// without the app installing (and far-jumping to) a GDT of its own.
+/// Source: Linux `arch/x86/include/asm/segment.h` (`SAVE_SEGMENT`, which
+/// reads a segment register with `mov %cs, %reg`); Intel SDM `MOV r32, Sreg`.
+pub fn read_cs() -> u32 {
+    let cs: u32;
+    // SAFETY: reads the CS selector into a GP register; touches no memory or
+    // stack and does not modify EFLAGS.
+    unsafe {
+        core::arch::asm!(
+            "mov {0:e}, cs",
+            out(reg) cs,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    cs
+}

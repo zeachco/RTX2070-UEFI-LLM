@@ -76,3 +76,9 @@ interrupt hardware itself.
   interrupt masking (Linux 8250 serial driver; Intel SDM).
 - QEMU docs: OVMF boot with `-bios`/`-drive` and the virtual FAT
   (`file=fat:rw:`) drive format.
+- Interrupt hardware (increment 4): Linux `arch/x86/include/asm/desc_defs.h`
+  (IDT gate and IDTR layout, gate type 0xE, 256 vectors),
+  `arch/x86/include/asm/i8259.h` (8259 PIC ports, ICW4 default, cascade IRQ,
+  and the >= 1 us delay between accesses), `arch/x86/include/asm/segment.h`
+  (reading the CS selector); Intel 8254 PIT datasheet (command word 0x36,
+  divisor latch); Intel SDM Vol 3A ch. 6 (interrupt frame, `cli`/`sti`/`iretq`).
