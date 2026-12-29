@@ -64,6 +64,12 @@ const MAX_MMIO_BYTES: u64 = ENTRIES as u64 * LARGE_PAGE_BYTES;
 /// identity map's `PML4[0]`.
 pub const MMIO_VA: u64 = 0xFFFF_8880_0000_0000;
 
+/// Second MMIO window one GiB above the first: a different page-directory
+/// pointer entry (index 1) of the same PML4 entry, so both windows share the
+/// PML4 index. Phase 4 maps the VRAM BAR here; the increment-9 test maps the
+/// same BAR0 a second time to exercise the same path.
+pub const MMIO_VA2: u64 = MMIO_VA + (1 << 30);
+
 // Compile-time guards on the MMIO_VA page-table index arithmetic: the PML4
 // index must be 273, and must not be 0 (which would collide with the identity
 // map's PML4[0]).
@@ -71,6 +77,10 @@ const _: () = assert!((MMIO_VA >> 39) & 0x1FF == 273);
 const _: () = assert!((MMIO_VA >> 39) & 0x1FF != 0);
 // The window must be exactly one page directory of large pages.
 const _: () = assert!(MAX_MMIO_BYTES as usize == ENTRIES * 2 * 1024 * 1024);
+// Window 1 shares the PML4 entry with window 0 and uses PDPT index 1, PD 0.
+const _: () = assert!((MMIO_VA2 >> 39) & 0x1FF == 273);
+const _: () = assert!((MMIO_VA2 >> 30) & 0x1FF == 1);
+const _: () = assert!((MMIO_VA2 >> 21) & 0x1FF == 0);
 
 /// One 4 KiB page table, 4 KiB aligned so it can back a CR3 or a table entry.
 /// The array is the storage; it is written and read through raw pointers
@@ -85,9 +95,13 @@ static mut PML4: Table = Table([0; ENTRIES]);
 static mut PDPT_ID: Table = Table([0; ENTRIES]);
 static mut PDPT_MMIO: Table = Table([0; ENTRIES]);
 static mut PD_MMIO: Table = Table([0; ENTRIES]);
+static mut PD_MMIO2: Table = Table([0; ENTRIES]);
 
 /// Bytes actually mapped at [`MMIO_VA`] by the last [`init`] call.
 static mut MAPPED_BYTES: u64 = 0;
+
+/// Bytes actually mapped at [`MMIO_VA2`] by the last [`map_window1`] call.
+static mut MAPPED_BYTES1: u64 = 0;
 
 /// Raw mutable pointer to a table's first entry, as a `*mut u64`.
 #[inline]
@@ -235,4 +249,61 @@ pub unsafe fn read_mmio32(offset: u64) -> u32 {
     // SAFETY: MMIO_VA + offset is inside the cache-disabled BAR mapping
     // installed by `init`; this volatile read is the module's whole purpose.
     unsafe { core::ptr::read_volatile((MMIO_VA + offset) as *const u32) }
+}
+
+/// Map the BAR window at [`MMIO_VA2`] (window 1): PDPT_MMIO[1] -> PD_MMIO2,
+/// then 2 MiB large pages into PD_MMIO2. Same rules as [`init`]: [`can_map`]
+/// must be true for `bar_phys`. Call after [`init`], which installs the PML4
+/// and PDPT chain window 1 hangs off.
+///
+/// # Safety
+///
+/// Same contract as [`init`]: the firmware must identity-map physical RAM so
+/// the static tables' addresses double as their physical addresses, and
+/// `bar_phys`/`bar_size` must be a valid physical BAR address and its size.
+/// Breaking either can triple-fault.
+pub unsafe fn map_window1(bar_phys: u64, bar_size: u64) {
+    let pdpt_mmio = core::ptr::addr_of_mut!(PDPT_MMIO);
+    let pd_mmio2 = core::ptr::addr_of_mut!(PD_MMIO2);
+    let mapped1 = core::ptr::addr_of_mut!(MAPPED_BYTES1);
+
+    let bar_base = bar_phys & !(LARGE_PAGE_BYTES - 1);
+    let pages = bar_size.div_ceil(LARGE_PAGE_BYTES).min(ENTRIES as u64) as usize;
+    // SAFETY: MAPPED_BYTES1 is written here, once per call, before any reader
+    // of the mapping can run.
+    unsafe {
+        *mapped1 = pages as u64 * LARGE_PAGE_BYTES;
+    }
+
+    set_entry(table_ptr(pdpt_mmio), 1, phys_of(pd_mmio2) | PTE_PRESENT | PTE_RW);
+    for i in 0..pages {
+        let entry = (bar_base + i as u64 * LARGE_PAGE_BYTES)
+            | PTE_PRESENT
+            | PTE_RW
+            | PTE_PCD
+            | PTE_ACCESSED
+            | PTE_DIRTY
+            | PTE_PSE;
+        set_entry(table_ptr(pd_mmio2), i, entry);
+    }
+}
+
+/// Read a 32-bit value from the window 1 mapping at [`MMIO_VA2`].
+///
+/// Only valid after [`map_window1`]; reads through the cache-disabled mapping.
+///
+/// # Safety
+///
+/// [`map_window1`] must have run first (so the window at `MMIO_VA2` is
+/// mapped), and `offset` must be below the mapped size. The value read comes
+/// from the device at the mapped BAR.
+pub unsafe fn read_mmio32_w1(offset: u64) -> u32 {
+    let mapped = core::ptr::addr_of!(MAPPED_BYTES1);
+    // SAFETY: MAPPED_BYTES1 was written by `map_window1` before any reader ran.
+    let mapped_bytes = unsafe { *mapped };
+    debug_assert!(offset < mapped_bytes);
+    // SAFETY: MMIO_VA2 + offset is inside the cache-disabled BAR mapping
+    // installed by `map_window1`; this volatile read serves the same purpose
+    // as window 0's.
+    unsafe { core::ptr::read_volatile((MMIO_VA2 + offset) as *const u32) }
 }

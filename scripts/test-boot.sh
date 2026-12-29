@@ -60,6 +60,11 @@ grep -qF "paging: BAR0[0] =" build/serial.log \
 # GSP offset (0x110000) inside the 16 MiB BAR.
 grep -qF "paging: BAR0[0x110000] =" build/serial.log \
 	|| { echo "FAIL: GSP-window BAR0 read line not found"; exit 1; }
+# Increment 9: window 1 must map through the second PD chain and read.
+grep -qF "paging: window1 mapped" build/serial.log \
+	|| { echo "FAIL: window 1 mapping line not found"; exit 1; }
+grep -qF "paging: BAR0[0x110000] via w1 =" build/serial.log \
+	|| { echo "FAIL: window 1 BAR0 read line not found"; exit 1; }
 grep -q "paging: CR3 restored" build/serial.log \
 	|| { echo "FAIL: CR3 restore line not found"; exit 1; }
 echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks + paging/MMIO on serial, clean shutdown"

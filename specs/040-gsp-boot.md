@@ -22,9 +22,20 @@ No boot code is written before the document exists.
 
 ## Firmware pin
 
-- One GSP firmware version from linux-firmware, recorded here once chosen:
-  the file name, the commit or tag it came from, and its licence
-  (NVIDIA's licence, redistribution rules checked first).
+- Pinned 2026-12-29: `nvidia/tu102/gsp/gsp-570.144.bin` from
+  NVIDIA/linux-firmware (28,542,040 bytes). `WHENCE` links
+  `nvidia/tu106/gsp -> ../tu102/gsp`, so the TU106 card uses this file; the
+  entry's `Origin:` line is "gsp_tu10x.bin from
+  NVIDIA-Linux-x86_64-570.144.run". A 535.113.01 version also exists in the
+  repo; the pin stays at 570.144 because the open-iov GSP trace was observed
+  on that driver.
+- Licence: the WHENCE entry carries no `License:` line, so the blob is not
+  redistributed with this repo. The boot app reads it from the USB stick
+  over UEFI's Simple File System before `exit_boot_services` and keeps the
+  buffer in RAM across the exit.
+- The booter is a separate file, `nvidia/tu102/gsp/bootloader-570.144.bin`
+  (4,196 bytes), placed in sysmem; `gsp_fw_wpr_meta.h` carries
+  `sysmemAddrOfBootloader`, `sizeOfBootloader` and `bootloaderCodeOffset`.
 - The interface changes between releases; the pin never moves without a
   new note and a re-read of the RPC headers.
 
@@ -35,6 +46,9 @@ No boot code is written before the document exists.
   - `Gsp::boot(bar0, fw) -> Gsp` — the documented boot sequence.
   - `Gsp::rpc(&mut self, method, args) -> Result<...>` — one RPC at a time
     over the queues the boot sequence sets up.
+- Placement uses the second MMIO window (`MMIO_VA2`, see `specs/020-pcie.md`):
+  the VRAM BAR is mapped there and the boot binary and GSP-RM image are
+  copied in through that window.
 
 ## Acceptance
 

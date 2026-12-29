@@ -31,6 +31,9 @@ Out: any GPU-specific register use beyond identification.
   - `can_map(bar_phys) -> bool` reports whether the BAR base is 2 MiB
     aligned, the large-page requirement; the boot app skips the test when
     it is not.
+  - `MMIO_VA2`, `map_window1(bar_phys, bar_size)` and `read_mmio32_w1(offset)`:
+    a second window one GiB above the first (PDPT index 1 of the same PML4
+    entry, own page directory), for the VRAM BAR in phases 4 and 5.
   - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped
     window; `offset` must be below the mapped size.
   - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
@@ -56,7 +59,9 @@ Out: any GPU-specific register use beyond identification.
    GSP register offset 0x110000, beyond the first page — and restores the
    firmware CR3 so the runtime shutdown reset still works. QEMU proves this
    against the dummy device at `00:01.0`, reading at both offset 0 and
-   0x110000. On 2026-12-29 the same path ran on the real PC: it mapped the
+   0x110000. The second window (increment 9) is proven by mapping the same
+   BAR a second time at `MMIO_VA2` and reading 0x110000 through it. On
+   2026-12-29 the same path ran on the real PC: it mapped the
    RTX 2070's BAR0 at `0x54000000`, read a register through the mapping, and
    shut down cleanly. Since increment 8 the window is mapped with 2 MiB
    large pages (one page directory = 1 GiB), so the 256 MiB VRAM BAR fits

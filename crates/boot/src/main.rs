@@ -339,6 +339,18 @@ fn main() -> Status {
             platform::baremetal::write_com1(b"\n");
         }
 
+        // Increment 9: map the same BAR a second time through window 1 and
+        // read the GSP offset through it. Phase 4 points window 1 at the VRAM
+        // BAR; the mapping path is identical.
+        // SAFETY: same contract as the init call above: the firmware
+        // identity-maps RAM, and the target base/size come from the PCI scan.
+        unsafe { platform::paging::map_window1(tgt_base, tgt_size) };
+        platform::baremetal::write_com1(b"paging: window1 mapped; reading BAR0[0x110000] via w1\n");
+        let w1_val = unsafe { platform::paging::read_mmio32_w1(0x11_0000) };
+        platform::baremetal::write_com1(b"paging: BAR0[0x110000] via w1 = ");
+        write_hex(w1_val as u64);
+        platform::baremetal::write_com1(b"\n");
+
         // Restore the firmware page tables before the runtime shutdown below.
         platform::paging::write_cr3(old_cr3);
         platform::baremetal::write_com1(b"paging: CR3 restored\n");
