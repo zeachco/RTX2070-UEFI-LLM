@@ -45,4 +45,15 @@ grep -q "gpu:" build/serial.log \
 ticks=$(grep -o "timer ticks: [0-9]*" build/serial.log | grep -o "[0-9]*" | head -1)
 [ "${ticks:-0}" -ge 5 ] \
 	|| { echo "FAIL: fewer than 5 timer ticks (got '${ticks:-none}')"; exit 1; }
-echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks on serial, clean shutdown"
+# Increment 5: own page tables + MMIO mapping. The app must switch CR3 to its
+# own tables, read a device BAR through the cache-disabled mapping, and restore
+# the firmware CR3 so the runtime shutdown reset still works.
+grep -q "paging: firmware CR4=" build/serial.log \
+	|| { echo "FAIL: paging CR4/CR3 line not found"; exit 1; }
+grep -q "paging: CR3 switched" build/serial.log \
+	|| { echo "FAIL: CR3 switch line not found"; exit 1; }
+grep -qF "paging: BAR0[0] =" build/serial.log \
+	|| { echo "FAIL: MMIO BAR0 read line not found"; exit 1; }
+grep -q "paging: CR3 restored" build/serial.log \
+	|| { echo "FAIL: CR3 restore line not found"; exit 1; }
+echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks + paging/MMIO on serial, clean shutdown"

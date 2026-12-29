@@ -8,8 +8,10 @@ device ID register, to confirm which Turing chip the card actually is.
 ## Scope
 
 In: config-space access (CF8/CFC port method first, ECAM if the firmware
-provides it), bus/device enumeration, BAR sizing and mapping into physical
-address space, reading the vendor/device ID at config offset 0x00.
+provides it), bus/device enumeration, BAR sizing, and mapping a BAR into the
+app's address space as cache-disabled MMIO through the app's own page tables
+(after boot-services exit). Also reading the vendor/device ID at config
+offset 0x00.
 Out: any GPU-specific register use beyond identification.
 
 ## Interface
@@ -20,6 +22,13 @@ Out: any GPU-specific register use beyond identification.
   - `Bar` descriptor: index, base, size, 64-bit flag, prefetchable flag.
   - `enumerate() -> Vec<PciDevice>` walking bus 0..=255, dev 0..=31,
     func 0..=7, filtering multi-function devices.
+- `crates/platform::paging` (own page tables, phase 1 increment 5):
+  - `init(bar_phys)` builds a four-level page table that identity-maps 16 GiB
+    of RAM with 1 GiB pages and maps one BAR page cache-disabled at
+    `MMIO_VA`, then loads CR3.
+  - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped BAR.
+  - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
+    root around the switch.
 - The boot app prints every GPU found: vendor, device, revision, subsystem,
   BARs.
 
@@ -33,11 +42,23 @@ Out: any GPU-specific register use beyond identification.
    firmware file used later.
 3. BAR sizes are read by the write-then-read sizing probe, and the GPU's
    BARs (including the large 64-bit BAR for VRAM) are mapped.
+4. The app's own page tables work end-to-end: after `exit_boot_services` the
+   app saves the firmware CR3, switches to its own tables (identity-mapped
+   RAM plus one BAR page mapped cache-disabled at `MMIO_VA`), reads a 32-bit
+   value from the mapped BAR through that mapping, and restores the firmware
+   CR3 so the runtime shutdown reset still works. QEMU proves this against the
+   dummy device at `00:01.0`; on the real PC the same path is what will map
+   the GPU's BAR0 for the GSP registers in phase 4.
 
 ## Sources
 
 - PCI Express base specification knowledge as used by the Linux kernel:
   `drivers/pci/probe.c` and `drivers/pci/access.c` in the kernel source,
   for the CF8/CFC sequence and BAR sizing.
+- Paging structure and control registers: Intel SDM Vol 3A section 4.10
+  (paging operation, the CR3 load and the TLB flush it implies) and section
+  6.2.5 (1 GiB pages via a PDPE with PSE set); Linux
+  `arch/x86/include/asm/pgtable_types.h` (PTE bit numbers) and
+  `arch/x86/include/asm/pgtable_64_types.h` (four-level layout).
 - The phase 0 trace `docs/traces/gpu-info.txt` for the expected IDs.
 - `linux-firmware` repo for matching the chip to a GSP firmware file.

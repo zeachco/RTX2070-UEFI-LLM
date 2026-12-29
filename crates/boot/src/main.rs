@@ -134,6 +134,24 @@ fn write_dec(mut n: u64) {
     platform::baremetal::write_com1(&buf[i..]);
 }
 
+/// Print a hexadecimal number (with `0x` prefix) on the raw UART, no alloc.
+fn write_hex(mut n: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    platform::baremetal::write_com1(b"0x");
+    if n == 0 {
+        platform::baremetal::write_com1(b"0");
+        return;
+    }
+    let mut buf = [0u8; 16];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = HEX[(n & 0xF) as usize];
+        n >>= 4;
+    }
+    platform::baremetal::write_com1(&buf[i..]);
+}
+
 #[entry]
 fn main() -> Status {
     // Sets up the global allocator (UEFI pool), the console logger, and the
@@ -210,6 +228,36 @@ fn main() -> Status {
     platform::baremetal::write_com1(b"interrupts: timer ticks: ");
     write_dec(got as u64);
     platform::baremetal::write_com1(b"\n");
+
+    // Phase 1 increment 5 / phase 2 (specs/020-pcie.md): build our own page
+    // tables and prove MMIO works. Save the firmware CR3, identity-map RAM and
+    // map one device BAR page cache-disabled, switch CR3, read the BAR, then
+    // restore the firmware CR3 so the shutdown reset runs on known-good tables.
+    //
+    // Test target: the QEMU VGA framebuffer BAR0 (device 1234:1111) at
+    // 0x80000000. On the real PC this becomes the GPU's BAR0.
+    const TEST_BAR_PHYS: u64 = 0x8000_0000;
+    let old_cr3 = platform::paging::read_cr3();
+    platform::baremetal::write_com1(b"paging: firmware CR4=");
+    write_hex(platform::paging::read_cr4());
+    platform::baremetal::write_com1(b" CR3=");
+    write_hex(old_cr3);
+    platform::baremetal::write_com1(b"\n");
+
+    // SAFETY: init identity-maps RAM so this code stays reachable, maps the BAR
+    // page at MMIO_VA, and switches CR3. old_cr3 is saved above for restore.
+    unsafe {
+        platform::paging::init(TEST_BAR_PHYS);
+    }
+    platform::baremetal::write_com1(b"paging: CR3 switched; reading BAR0[0]\n");
+    let bar_val = unsafe { platform::paging::read_mmio32(0) };
+    platform::baremetal::write_com1(b"paging: BAR0[0] = ");
+    write_hex(bar_val as u64);
+    platform::baremetal::write_com1(b"\n");
+
+    // Restore the firmware page tables before the runtime shutdown below.
+    platform::paging::write_cr3(old_cr3);
+    platform::baremetal::write_com1(b"paging: CR3 restored\n");
 
     // Runtime services survive the exit. Shut down so QEMU exits (source: uefi
     // 0.42 `src/runtime/mod.rs`, `reset`). `reset` returns `()`, so if the
