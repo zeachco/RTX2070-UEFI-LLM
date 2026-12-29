@@ -104,6 +104,9 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
     // GPU, so its first memory BAR stands in).
     let mut gpu_bar: Option<(u8, u8, u8, u64, u64)> = None;
     let mut any_bar: Option<(u8, u8, u8, u64, u64)> = None;
+    // Increment 11: the VRAM BAR candidate — the NVIDIA card's first 64-bit
+    // prefetchable memory BAR.
+    let mut vbar: Option<(u8, u8, u8, u64, u64)> = None;
     for d in &devices {
         let gpu = if d.vendor == platform::pci::VENDOR_NVIDIA {
             "  <- NVIDIA GPU"
@@ -141,6 +144,15 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
                 if any_bar.is_none() {
                     any_bar = Some(cand);
                 }
+                // Increment 11: the VRAM BAR is the NVIDIA card's 64-bit
+                // prefetchable memory BAR.
+                if d.vendor == platform::pci::VENDOR_NVIDIA
+                    && bar.is_64bit
+                    && bar.prefetchable
+                    && vbar.is_none()
+                {
+                    vbar = Some(cand);
+                }
             }
         }
     }
@@ -163,6 +175,23 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
             }
         }
         None => say("paging: no memory BAR found; MMIO test will skip\n"),
+    }
+
+    // Increment 11: record the VRAM BAR for window 1. Printed before the GPU
+    // summary (which stays the last line).
+    if let Some((bus, dev, func, base, size)) = vbar {
+            say(&alloc::format!(
+                "vram: NVIDIA prefetchable 64-bit BAR at {:02x}:{:02x}.{} base=0x{:x} size=0x{:x}\n",
+                bus, dev, func, base, size
+            ));
+            let t = core::ptr::addr_of_mut!(VBAR_TARGET);
+            // SAFETY: VBAR_TARGET is written once here, before the exit; the
+            // post-exit code only reads it.
+            unsafe {
+                (*t).valid = true;
+                (*t).base = base;
+                (*t).size = size;
+            }
     }
 
     // One-line GPU summary, printed last. The full device list can overflow
@@ -197,6 +226,18 @@ struct FwBuf {
 }
 
 static mut FW_BUF: FwBuf = FwBuf { valid: false, ptr: 0, len: 0, checksum: 0 };
+
+/// The GPU's VRAM BAR (the 64-bit prefetchable memory BAR) chosen for window 1
+/// by increment 11. Same carry-across-the-exit pattern as `MMIO_TARGET`.
+struct VbarTarget {
+    valid: bool,
+    /// Physical base of the VRAM BAR.
+    base: u64,
+    /// Size of the VRAM BAR in bytes.
+    size: u64,
+}
+
+static mut VBAR_TARGET: VbarTarget = VbarTarget { valid: false, base: 0, size: 0 };
 
 /// FNV-1a 64-bit checksum. Allocation-free and panic-free so the post-exit
 /// code can recompute it over the raw buffer.
@@ -445,6 +486,12 @@ fn main() -> Status {
         // is not written again; reading its fields is safe.
         unsafe { ((*t).valid, (*t).base, (*t).size) }
     };
+    let (vbar_valid, vbar_base, vbar_size) = {
+        let t = core::ptr::addr_of!(VBAR_TARGET);
+        // SAFETY: VBAR_TARGET was written once by pci_scan before the exit and
+        // is not written again; reading its fields is safe.
+        unsafe { ((*t).valid, (*t).base, (*t).size) }
+    };
 
     let old_cr3 = platform::paging::read_cr3();
     platform::baremetal::write_com1(b"paging: firmware CR4=");
@@ -487,17 +534,37 @@ fn main() -> Status {
             platform::baremetal::write_com1(b"\n");
         }
 
-        // Increment 9: map the same BAR a second time through window 1 and
-        // read the GSP offset through it. Phase 4 points window 1 at the VRAM
-        // BAR; the mapping path is identical.
+        // Increment 11: window 1 goes to the VRAM BAR when the scan found one
+        // (the GPU's 64-bit prefetchable BAR); otherwise it maps the same
+        // BAR0 again, the increment 9 behaviour. Reading VRAM offset 0 is
+        // read-only, which the project rules allow.
+        let vram = vbar_valid && platform::paging::can_map(vbar_base);
         // SAFETY: same contract as the init call above: the firmware
-        // identity-maps RAM, and the target base/size come from the PCI scan.
-        unsafe { platform::paging::map_window1(tgt_base, tgt_size) };
-        platform::baremetal::write_com1(b"paging: window1 mapped; reading BAR0[0x110000] via w1\n");
-        let w1_val = unsafe { platform::paging::read_mmio32_w1(0x11_0000) };
-        platform::baremetal::write_com1(b"paging: BAR0[0x110000] via w1 = ");
-        write_hex(w1_val as u64);
-        platform::baremetal::write_com1(b"\n");
+        // identity-maps RAM, and the base/size come from the PCI scan.
+        unsafe {
+            if vram {
+                platform::paging::map_window1(vbar_base, vbar_size);
+            } else {
+                platform::paging::map_window1(tgt_base, tgt_size);
+            }
+        }
+        if vram {
+            platform::baremetal::write_com1(b"paging: window1 mapped to VRAM BAR at ");
+            write_hex(vbar_base);
+            platform::baremetal::write_com1(b" size=");
+            write_hex(vbar_size);
+            platform::baremetal::write_com1(b"; reading [0] via w1\n");
+            let v = unsafe { platform::paging::read_mmio32_w1(0) };
+            platform::baremetal::write_com1(b"vram: BAR[0] via w1 = ");
+            write_hex(v as u64);
+            platform::baremetal::write_com1(b"\n");
+        } else {
+            platform::baremetal::write_com1(b"paging: window1 mapped; reading BAR0[0x110000] via w1\n");
+            let w1_val = unsafe { platform::paging::read_mmio32_w1(0x11_0000) };
+            platform::baremetal::write_com1(b"paging: BAR0[0x110000] via w1 = ");
+            write_hex(w1_val as u64);
+            platform::baremetal::write_com1(b"\n");
+        }
 
         // Restore the firmware page tables before the runtime shutdown below.
         platform::paging::write_cr3(old_cr3);

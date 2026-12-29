@@ -33,7 +33,8 @@ Out: any GPU-specific register use beyond identification.
     it is not.
   - `MMIO_VA2`, `map_window1(bar_phys, bar_size)` and `read_mmio32_w1(offset)`:
     a second window one GiB above the first (PDPT index 1 of the same PML4
-    entry, own page directory), for the VRAM BAR in phases 4 and 5.
+    entry, own page directory), for the VRAM BAR in phases 4 and 5. The window 1 target is chosen by the scan (increment 11): the NVIDIA card's
+    64-bit prefetchable BAR when present, else the same BAR0 as window 0.
   - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped
     window; `offset` must be below the mapped size.
   - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
@@ -71,6 +72,10 @@ Out: any GPU-specific register use beyond identification.
    discovered by the PCI scan, which prefers an NVIDIA GPU's first memory BAR
    and otherwise takes the first memory BAR of any device. It is not a
    hardcoded address.
+5. Increment 11 points window 1 at the VRAM BAR: the NVIDIA card's 64-bit
+   prefetchable memory BAR (256 MiB on the RTX 2070), mapped with the same
+   2 MiB large pages and read at offset 0, read-only. The QEMU fallback keeps
+   window 1 on BAR0, because the dummy device has no 64-bit prefetchable BAR.
 
 ## Sources
 
