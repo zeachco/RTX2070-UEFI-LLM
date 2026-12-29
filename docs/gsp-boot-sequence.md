@@ -118,8 +118,9 @@ Then, in order:
    `0x80000000`), the core is up; otherwise the boot failed ("Failed to boot
    GSP"). open-iov observed the value `0x35` (bit 0 set = active).
    Source: `kflcnIsRiscvActive_TU102` in `kernel_falcon_tu102.c`;
-   `turing/tu102/dev_riscv_pri.h`. **[verify]** the PRISCV block base (whether
-   `0x240` is absolute or block-relative).
+   `turing/tu102/dev_riscv_pri.h`. Resolved 2026-12-29: the PRISCV register base is `NV_FALCON2_GSP_BASE =
+   0x111000` (same header), assigned to `falconConfig.riscvRegisterBase` in
+   `kernel_gsp_tu102.c`; the absolute RISCV_STATUS address is `0x111240`.
 
 8. **Bring GSP-RM up (normal boot).** Link the RPC status queue
    (`GspStatusQueueInit`), then send the init RPCs (`kgspSendInitRpcs`):
@@ -134,9 +135,12 @@ After step 8 the GSP is running GSP-RM and the host talks to it over the RPC
 command/status queues. Bringing up those queues is a separate spec
 (`specs/060-channels.md`).
 
-## Key registers (Turing TU102/TU104)
+## Key registers (Turing family: the tu102 headers)
 
-BAR0 offsets resolved from NVIDIA's published Turing headers:
+The tu102 headers are the only Turing GSP register set NVIDIA publishes, and
+the shipping driver uses them for the whole Turing family including TU106
+(see the 2026-12-29 update below). BAR0 offsets resolved from NVIDIA's
+published Turing headers:
 `src/common/inc/swref/published/turing/tu102/dev_gsp.h` (GSP block) and
 `.../turing/tu102/dev_falcon_v4.h` (falcon class). The GSP register block
 (NV_PGSP) spans BAR0 `0x110000`-`0x113fff`.
@@ -149,18 +153,23 @@ BAR0 offsets resolved from NVIDIA's published Turing headers:
 | `NV_PFALCON_FALCON_OS` | `0x80` falcon / `0x110080` BAR0 | start the RISC-V core (appVersion) | dev_falcon_v4.h |
 | `NV_PGSP_QUEUE_HEAD/TAIL(i)` | `0x110c00 + i*8` / `+4` | RPC queue pointers (channels spec) | dev_gsp.h |
 | `NV_PGSP_MSGQ_HEAD/TAIL(i)` | `0x110c80 + i*8` / `+4` | message queue pointers | dev_gsp.h |
-| `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` | `0x240` (PRISCV block) | core active: bit 0 set = active | dev_riscv_pri.h |
+| `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` | `0x240` PRISCV / `0x111240` BAR0 | core active: bit 0 set = active | dev_riscv_pri.h |
 
 Notes:
 - `NV_PFALCON_FALCON_OS = 0x80` is a falcon-block offset. The same header
   gives falcon MAILBOX0 = 0x40, and the PGSP MAILBOX0 is 0x110040, so the GSP
   falcon block base is 0x110040 - 0x40 = 0x110000, and the absolute FALCON_OS
-  address is `0x110080`. Derived from two agreeing headers; confirm against
-  the HAL's base arithmetic when coding.
+  address is `0x110080`. Confirmed 2026-12-29: `kernel_gsp_tu102.c` sets
+  `falconConfig.registerBase = DRF_BASE(NV_PGSP)`, i.e. the falcon-class
+  registers are PGSP-based.
 - RISC-V "active" status: `NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS` at
   offset `0x240` (`turing/tu102/dev_riscv_pri.h`); bit 0 (`ACTIVE_STAT`) set =
   active. `kflcnIsRiscvActive_TU102` reads it via `kflcnRiscvRegRead_HAL`.
-  open-iov observed value `0x35`. **[verify]** the PRISCV block base.
+  open-iov observed value `0x35`. Resolved 2026-12-29: the PRISCV base is
+  `NV_FALCON2_GSP_BASE = 0x111000` (same header), assigned to
+  `falconConfig.riscvRegisterBase` in `kernel_gsp_tu102.c`; the absolute
+  RISCV_STATUS address is `0x111240`. The RISC-V private registers are a
+  separate block from the PGSP wrapper registers.
 - `NV_PGSP_FALCON_MAILBOX0` bit `0x80000000` = processor suspended flag
   (from the suspend check in `kgspBootstrap_TU102`).
 
@@ -226,11 +235,31 @@ The target card was seen from bare metal on 2026-12-29. It reports
 the card's companion functions (`10f9`, `1ada`, `1adb`) are labelled TU106.
 Our earlier working assumption was TU104.
 
-**[verify]** per-silicon register offsets. The offsets collected in this
-document come from the `turing/tu102/` headers. The target is TU106. Before
-phase 4 code, re-check the NV_PGSP base (`0x110000` within BAR0) and the
-PRISCV base against TU106 sources.
+Per-silicon register offsets: RESOLVED 2026-12-29. There is no separate
+TU106 register set in NVIDIA's open driver. Upstream
+`src/common/inc/swref/published/turing/` holds only `tu102/` (the full set:
+`dev_gsp.h`, `dev_falcon_v4.h`, `dev_riscv_pri.h`, ...) and `tu104/` (only
+`dev_timer.h`; `tu104/dev_gsp.h` does not exist). The Turing GSP architecture
+code is tu102-only files (`kernel_gsp_tu102.c`, `kernel_gsp_falcon_tu102.c`,
+`kernel_gsp_booter_tu102.c`), and TU106 is grouped with TU102/TU104/TU116/TU117
+in the generated HAL family tables (`HAL_IMPL_TU106`). So the offsets the
+shipping driver uses on this TU106 card are the tu102 offsets collected here.
+All recorded offsets were re-fetched from upstream `main` on 2026-12-29 and
+match: NV_PGSP `0x113fff:0x110000`, `FALCON_MAILBOX0 0x110040`,
+`MAILBOX1 0x110044`, `FALCON_ENGINE 0x1103c0` (RESET bit 0),
+`MAILBOX(i) 0x110804+(i)*4`, `QUEUE_HEAD/TAIL(i) 0x110c00/0x110c04+(i)*8`,
+`MSGQ_HEAD/TAIL(i) 0x110c80/0x110c84+(i)*8`, falcon `MAILBOX0 0x40`,
+`MAILBOX1 0x44`, `FALCON_OS 0x80`, `IMEMC/IMEMD/IMEMT(i)
+0x180/0x184/0x188+(i)*16`, `DMEMC/DMEMD(i) 0x1c0/0x1c4+(i)*8`, PRISCV
+`RISCV_STATUS 0x240` with `ACTIVE_STAT` bit 0.
 
-Also recorded: the GSP registers sit at BAR0 offset `0x110000` and beyond,
-outside the first 4 KiB page the paging module maps today. Reaching them
-needs whole-BAR mapping; that is the next increment.
+Also resolved 2026-12-29: the register bases. `kernel_gsp_tu102.c` sets
+`falconConfig.registerBase = DRF_BASE(NV_PGSP)` (0x110000: PGSP wrapper and
+falcon-class registers) and `falconConfig.riscvRegisterBase =
+NV_FALCON2_GSP_BASE` (0x111000: RISC-V private registers, so RISCV_STATUS is
+at `0x111240`). Turing also sets `bBootFromHs = NV_FALSE` (Ampere sets TRUE).
+
+Whole-BAR mapping: DONE 2026-12-29 (phase 1 increment 7, commit 12c1904):
+`paging::init(bar_phys, bar_size)` maps the whole BAR window (capped at
+16 MiB) and the boot app reads BAR0 offset `0x110000` — the GSP window —
+through it, verified in QEMU.
