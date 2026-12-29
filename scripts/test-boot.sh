@@ -48,6 +48,8 @@ ticks=$(grep -o "timer ticks: [0-9]*" build/serial.log | grep -o "[0-9]*" | head
 # Increment 5: own page tables + MMIO mapping. The app must switch CR3 to its
 # own tables, read a device BAR through the cache-disabled mapping, and restore
 # the firmware CR3 so the runtime shutdown reset still works.
+grep -q "paging: test target =" build/serial.log \
+	|| { echo "FAIL: MMIO test target not discovered by the PCI scan"; exit 1; }
 grep -q "paging: firmware CR4=" build/serial.log \
 	|| { echo "FAIL: paging CR4/CR3 line not found"; exit 1; }
 grep -q "paging: CR3 switched" build/serial.log \

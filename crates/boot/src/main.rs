@@ -32,6 +32,20 @@ const BANNER: &str = concat!(
     "\n",
 );
 
+/// The device BAR chosen by `pci_scan` for the post-exit MMIO test.
+///
+/// A `static mut` because the PCI scan runs while the allocator is alive
+/// (before `exit_boot_services`), but the MMIO test runs after it, when there
+/// is no allocator to hold a returned value. The scan writes it once; the test
+/// only reads it.
+struct MmioTarget {
+    valid: bool,
+    /// Physical base of the chosen memory BAR.
+    base: u64,
+}
+
+static mut MMIO_TARGET: MmioTarget = MmioTarget { valid: false, base: 0 };
+
 /// Phase 1 increment 2 (specs/010-boot.md): prove the global allocator (the
 /// UEFI pool allocator set up by `helpers::init`) survives heavy, realistic
 /// use. Allocate many 1 MiB blocks, fill each with a pattern, verify every
@@ -74,6 +88,11 @@ fn allocator_smoke_test(say: &mut dyn FnMut(&str)) {
 fn pci_scan(say: &mut dyn FnMut(&str)) {
     let devices = platform::pci::enumerate();
     say(&alloc::format!("pci: found {} device(s)\n", devices.len()));
+    // Increment 6: pick the MMIO test target — an NVIDIA GPU's first memory
+    // BAR if present, else the first memory BAR of any device (QEMU has no
+    // GPU, so its first memory BAR stands in).
+    let mut gpu_bar: Option<(u8, u8, u8, u64)> = None;
+    let mut any_bar: Option<(u8, u8, u8, u64)> = None;
     for d in &devices {
         let gpu = if d.vendor == platform::pci::VENDOR_NVIDIA {
             "  <- NVIDIA GPU"
@@ -102,7 +121,36 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
                 "    bar{}: {} base=0x{:x} size=0x{:x}{}\n",
                 bar.index, kind, bar.base, bar.size, pref
             ));
+            // Increment 6: remember memory BARs as MMIO test candidates.
+            if !bar.is_io {
+                let cand = (d.bus, d.dev, d.func, bar.base);
+                if d.vendor == platform::pci::VENDOR_NVIDIA && gpu_bar.is_none() {
+                    gpu_bar = Some(cand);
+                }
+                if any_bar.is_none() {
+                    any_bar = Some(cand);
+                }
+            }
         }
+    }
+
+    // Increment 6: choose and record the MMIO test target. Printed before the
+    // GPU summary (which stays the last line) so the discovery is durable.
+    match gpu_bar.or(any_bar) {
+        Some((bus, dev, func, base)) => {
+            say(&alloc::format!(
+                "paging: test target = {:02x}:{:02x}.{} bar base=0x{:x}\n",
+                bus, dev, func, base
+            ));
+            let t = core::ptr::addr_of_mut!(MMIO_TARGET);
+            // SAFETY: MMIO_TARGET is written once here, before the
+            // boot-services exit; the post-exit test only reads it.
+            unsafe {
+                (*t).valid = true;
+                (*t).base = base;
+            }
+        }
+        None => say("paging: no memory BAR found; MMIO test will skip\n"),
     }
 
     // One-line GPU summary, printed last. The full device list can overflow
@@ -229,14 +277,21 @@ fn main() -> Status {
     write_dec(got as u64);
     platform::baremetal::write_com1(b"\n");
 
-    // Phase 1 increment 5 / phase 2 (specs/020-pcie.md): build our own page
-    // tables and prove MMIO works. Save the firmware CR3, identity-map RAM and
-    // map one device BAR page cache-disabled, switch CR3, read the BAR, then
-    // restore the firmware CR3 so the shutdown reset runs on known-good tables.
+    // Phase 1 increment 6 (specs/020-pcie.md): the MMIO target comes from the
+    // PCI scan above (stored in MMIO_TARGET), not a hardcoded address. On
+    // QEMU that is the first memory BAR (the 1234:1111 framebuffer); on the
+    // real PC it is the RTX 2070's BAR0, the door to the GSP registers.
     //
-    // Test target: the QEMU VGA framebuffer BAR0 (device 1234:1111) at
-    // 0x80000000. On the real PC this becomes the GPU's BAR0.
-    const TEST_BAR_PHYS: u64 = 0x8000_0000;
+    // Read the target out of the static. The allocator is gone after the
+    // exit, so the scan stored it here; raw-pointer field reads are the
+    // edition-2024 way to touch a `static mut` (no references allowed).
+    let (tgt_valid, tgt_base) = {
+        let t = core::ptr::addr_of!(MMIO_TARGET);
+        // SAFETY: MMIO_TARGET was written once by pci_scan before the exit and
+        // is not written again; reading its fields is safe.
+        unsafe { ((*t).valid, (*t).base) }
+    };
+
     let old_cr3 = platform::paging::read_cr3();
     platform::baremetal::write_com1(b"paging: firmware CR4=");
     write_hex(platform::paging::read_cr4());
@@ -244,20 +299,29 @@ fn main() -> Status {
     write_hex(old_cr3);
     platform::baremetal::write_com1(b"\n");
 
-    // SAFETY: init identity-maps RAM so this code stays reachable, maps the BAR
-    // page at MMIO_VA, and switches CR3. old_cr3 is saved above for restore.
-    unsafe {
-        platform::paging::init(TEST_BAR_PHYS);
-    }
-    platform::baremetal::write_com1(b"paging: CR3 switched; reading BAR0[0]\n");
-    let bar_val = unsafe { platform::paging::read_mmio32(0) };
-    platform::baremetal::write_com1(b"paging: BAR0[0] = ");
-    write_hex(bar_val as u64);
-    platform::baremetal::write_com1(b"\n");
+    if tgt_valid {
+        platform::baremetal::write_com1(b"paging: mapping BAR at ");
+        write_hex(tgt_base);
+        platform::baremetal::write_com1(b"\n");
 
-    // Restore the firmware page tables before the runtime shutdown below.
-    platform::paging::write_cr3(old_cr3);
-    platform::baremetal::write_com1(b"paging: CR3 restored\n");
+        // SAFETY: init identity-maps RAM so this code stays reachable, maps
+        // the BAR page at MMIO_VA, and switches CR3. old_cr3 is saved above
+        // for the restore below.
+        unsafe {
+            platform::paging::init(tgt_base);
+        }
+        platform::baremetal::write_com1(b"paging: CR3 switched; reading BAR0[0]\n");
+        let bar_val = unsafe { platform::paging::read_mmio32(0) };
+        platform::baremetal::write_com1(b"paging: BAR0[0] = ");
+        write_hex(bar_val as u64);
+        platform::baremetal::write_com1(b"\n");
+
+        // Restore the firmware page tables before the runtime shutdown below.
+        platform::paging::write_cr3(old_cr3);
+        platform::baremetal::write_com1(b"paging: CR3 restored\n");
+    } else {
+        platform::baremetal::write_com1(b"paging: no memory BAR found; skipping\n");
+    }
 
     // Runtime services survive the exit. Shut down so QEMU exits (source: uefi
     // 0.42 `src/runtime/mod.rs`, `reset`). `reset` returns `()`, so if the

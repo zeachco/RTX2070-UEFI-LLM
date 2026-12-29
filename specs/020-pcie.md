@@ -30,7 +30,8 @@ Out: any GPU-specific register use beyond identification.
   - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
     root around the switch.
 - The boot app prints every GPU found: vendor, device, revision, subsystem,
-  BARs.
+  BARs, and selects the MMIO test target (an NVIDIA GPU's first memory BAR,
+  else the first memory BAR of any device) for the post-exit paging test.
 
 ## Acceptance
 
@@ -48,7 +49,10 @@ Out: any GPU-specific register use beyond identification.
    value from the mapped BAR through that mapping, and restores the firmware
    CR3 so the runtime shutdown reset still works. QEMU proves this against the
    dummy device at `00:01.0`; on the real PC the same path is what will map
-   the GPU's BAR0 for the GSP registers in phase 4.
+   the GPU's BAR0 for the GSP registers in phase 4. The BAR to map is
+   discovered by the PCI scan, which prefers an NVIDIA GPU's first memory BAR
+   and otherwise takes the first memory BAR of any device. It is not a
+   hardcoded address.
 
 ## Sources
 
