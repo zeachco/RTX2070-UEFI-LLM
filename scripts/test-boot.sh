@@ -56,6 +56,10 @@ grep -q "paging: CR3 switched" build/serial.log \
 	|| { echo "FAIL: CR3 switch line not found"; exit 1; }
 grep -qF "paging: BAR0[0] =" build/serial.log \
 	|| { echo "FAIL: MMIO BAR0 read line not found"; exit 1; }
+# Increment 7: the whole BAR window must be mapped, proven by reading at the
+# GSP offset (0x110000) inside the 16 MiB BAR.
+grep -qF "paging: BAR0[0x110000] =" build/serial.log \
+	|| { echo "FAIL: GSP-window BAR0 read line not found"; exit 1; }
 grep -q "paging: CR3 restored" build/serial.log \
 	|| { echo "FAIL: CR3 restore line not found"; exit 1; }
 echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks + paging/MMIO on serial, clean shutdown"

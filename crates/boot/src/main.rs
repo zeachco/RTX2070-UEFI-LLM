@@ -11,6 +11,9 @@
 //!
 //! Phase 2: walk the PCI bus, print every device found, and size its BARs
 //! (specs/020-pcie.md).
+//!
+//! Increment 7: map the whole BAR window (not one page) and read the GSP
+//! register offset inside it (specs/020-pcie.md).
 
 extern crate alloc;
 
@@ -42,9 +45,11 @@ struct MmioTarget {
     valid: bool,
     /// Physical base of the chosen memory BAR.
     base: u64,
+    /// Size of the chosen BAR in bytes.
+    size: u64,
 }
 
-static mut MMIO_TARGET: MmioTarget = MmioTarget { valid: false, base: 0 };
+static mut MMIO_TARGET: MmioTarget = MmioTarget { valid: false, base: 0, size: 0 };
 
 /// Phase 1 increment 2 (specs/010-boot.md): prove the global allocator (the
 /// UEFI pool allocator set up by `helpers::init`) survives heavy, realistic
@@ -91,8 +96,8 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
     // Increment 6: pick the MMIO test target — an NVIDIA GPU's first memory
     // BAR if present, else the first memory BAR of any device (QEMU has no
     // GPU, so its first memory BAR stands in).
-    let mut gpu_bar: Option<(u8, u8, u8, u64)> = None;
-    let mut any_bar: Option<(u8, u8, u8, u64)> = None;
+    let mut gpu_bar: Option<(u8, u8, u8, u64, u64)> = None;
+    let mut any_bar: Option<(u8, u8, u8, u64, u64)> = None;
     for d in &devices {
         let gpu = if d.vendor == platform::pci::VENDOR_NVIDIA {
             "  <- NVIDIA GPU"
@@ -123,7 +128,7 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
             ));
             // Increment 6: remember memory BARs as MMIO test candidates.
             if !bar.is_io {
-                let cand = (d.bus, d.dev, d.func, bar.base);
+                let cand = (d.bus, d.dev, d.func, bar.base, bar.size);
                 if d.vendor == platform::pci::VENDOR_NVIDIA && gpu_bar.is_none() {
                     gpu_bar = Some(cand);
                 }
@@ -137,10 +142,10 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
     // Increment 6: choose and record the MMIO test target. Printed before the
     // GPU summary (which stays the last line) so the discovery is durable.
     match gpu_bar.or(any_bar) {
-        Some((bus, dev, func, base)) => {
+        Some((bus, dev, func, base, size)) => {
             say(&alloc::format!(
-                "paging: test target = {:02x}:{:02x}.{} bar base=0x{:x}\n",
-                bus, dev, func, base
+                "paging: test target = {:02x}:{:02x}.{} bar base=0x{:x} size=0x{:x}\n",
+                bus, dev, func, base, size
             ));
             let t = core::ptr::addr_of_mut!(MMIO_TARGET);
             // SAFETY: MMIO_TARGET is written once here, before the
@@ -148,6 +153,7 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
             unsafe {
                 (*t).valid = true;
                 (*t).base = base;
+                (*t).size = size;
             }
         }
         None => say("paging: no memory BAR found; MMIO test will skip\n"),
@@ -285,11 +291,11 @@ fn main() -> Status {
     // Read the target out of the static. The allocator is gone after the
     // exit, so the scan stored it here; raw-pointer field reads are the
     // edition-2024 way to touch a `static mut` (no references allowed).
-    let (tgt_valid, tgt_base) = {
+    let (tgt_valid, tgt_base, tgt_size) = {
         let t = core::ptr::addr_of!(MMIO_TARGET);
         // SAFETY: MMIO_TARGET was written once by pci_scan before the exit and
         // is not written again; reading its fields is safe.
-        unsafe { ((*t).valid, (*t).base) }
+        unsafe { ((*t).valid, (*t).base, (*t).size) }
     };
 
     let old_cr3 = platform::paging::read_cr3();
@@ -302,19 +308,31 @@ fn main() -> Status {
     if tgt_valid {
         platform::baremetal::write_com1(b"paging: mapping BAR at ");
         write_hex(tgt_base);
+        platform::baremetal::write_com1(b" size=");
+        write_hex(tgt_size);
         platform::baremetal::write_com1(b"\n");
 
         // SAFETY: init identity-maps RAM so this code stays reachable, maps
-        // the BAR page at MMIO_VA, and switches CR3. old_cr3 is saved above
-        // for the restore below.
+        // the whole BAR window at MMIO_VA, and switches CR3. old_cr3 is saved
+        // above for the restore below.
         unsafe {
-            platform::paging::init(tgt_base);
+            platform::paging::init(tgt_base, tgt_size);
         }
         platform::baremetal::write_com1(b"paging: CR3 switched; reading BAR0[0]\n");
         let bar_val = unsafe { platform::paging::read_mmio32(0) };
         platform::baremetal::write_com1(b"paging: BAR0[0] = ");
         write_hex(bar_val as u64);
         platform::baremetal::write_com1(b"\n");
+
+        // Increment 7: on the target card the GSP block starts at BAR0 offset
+        // 0x110000. Read there too when the BAR is large enough: it proves the
+        // whole BAR (not just the first page) is mapped.
+        if tgt_size > 0x11_0000 {
+            platform::baremetal::write_com1(b"paging: BAR0[0x110000] = ");
+            let gsp_val = unsafe { platform::paging::read_mmio32(0x11_0000) };
+            write_hex(gsp_val as u64);
+            platform::baremetal::write_com1(b"\n");
+        }
 
         // Restore the firmware page tables before the runtime shutdown below.
         platform::paging::write_cr3(old_cr3);

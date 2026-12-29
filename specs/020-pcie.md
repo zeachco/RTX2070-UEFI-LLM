@@ -22,11 +22,14 @@ Out: any GPU-specific register use beyond identification.
   - `Bar` descriptor: index, base, size, 64-bit flag, prefetchable flag.
   - `enumerate() -> Vec<PciDevice>` walking bus 0..=255, dev 0..=31,
     func 0..=7, filtering multi-function devices.
-- `crates/platform::paging` (own page tables, phase 1 increment 5):
-  - `init(bar_phys)` builds a four-level page table that identity-maps 16 GiB
-    of RAM with 1 GiB pages and maps one BAR page cache-disabled at
-    `MMIO_VA`, then loads CR3.
-  - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped BAR.
+- `crates/platform::paging` (own page tables, phase 1 increment 5; whole-BAR
+  window from increment 7):
+  - `init(bar_phys, bar_size)` builds a four-level page table that
+    identity-maps 16 GiB of RAM with 1 GiB pages and maps the whole BAR
+    window (page by page, clamped to 16 MiB) cache-disabled at `MMIO_VA`,
+    then loads CR3.
+  - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped
+    window; `offset` must be below the mapped size.
   - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
     root around the switch.
 - The boot app prints every GPU found: vendor, device, revision, subsystem,
@@ -45,13 +48,15 @@ Out: any GPU-specific register use beyond identification.
    BARs (including the large 64-bit BAR for VRAM) are mapped.
 4. The app's own page tables work end-to-end: after `exit_boot_services` the
    app saves the firmware CR3, switches to its own tables (identity-mapped
-   RAM plus one BAR page mapped cache-disabled at `MMIO_VA`), reads a 32-bit
-   value from the mapped BAR through that mapping, and restores the firmware
-   CR3 so the runtime shutdown reset still works. QEMU proves this against the
-   dummy device at `00:01.0`. On 2026-12-29 the same path ran on the real PC:
-   it mapped the RTX 2070's BAR0 at `0x54000000`, read a register through
-   the mapping, and shut down cleanly. Phase 4 extends the mapping from one
-   page to the whole BAR to reach the GSP registers. The BAR to map is
+   RAM plus the whole BAR window mapped cache-disabled at `MMIO_VA`), reads a
+   32-bit value from the mapped BAR through that mapping — including at the
+   GSP register offset 0x110000, beyond the first page — and restores the
+   firmware CR3 so the runtime shutdown reset still works. QEMU proves this
+   against the dummy device at `00:01.0`, reading at both offset 0 and
+   0x110000. On 2026-12-29 the same path ran on the real PC: it mapped the
+   RTX 2070's BAR0 at `0x54000000`, read a register through the mapping, and
+   shut down cleanly. The window is capped at 16 MiB (BAR0); the 256 MiB VRAM
+   BAR needs a wider window or 2 MiB pages in phase 4/5. The BAR to map is
    discovered by the PCI scan, which prefers an NVIDIA GPU's first memory BAR
    and otherwise takes the first memory BAR of any device. It is not a
    hardcoded address.
