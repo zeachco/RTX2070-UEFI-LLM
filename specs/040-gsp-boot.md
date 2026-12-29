@@ -58,6 +58,10 @@ No boot code is written before the document exists.
    status RPC and its expected reply are named in the write-up).
 3. Every hardware write made during boot is listed in a review note for
    workstream D before the run.
+4. The boot app reads the pinned firmware file from the boot volume before
+   `exit_boot_services`, leaks the buffer into RAM, and after the exit
+   recomputes its checksum over the raw buffer and reports it intact
+   (increment 10). A missing or unreadable file is reported and skipped.
 
 ## Fallback
 

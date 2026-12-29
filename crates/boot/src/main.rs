@@ -14,6 +14,10 @@
 //!
 //! Increment 7: map the whole BAR window (not one page) and read the GSP
 //! register offset inside it (specs/020-pcie.md).
+//!
+//! Increment 10: load the pinned GSP firmware file from the boot volume into
+//! RAM and keep the buffer across the boot-services exit
+//! (specs/040-gsp-boot.md).
 
 extern crate alloc;
 
@@ -171,6 +175,116 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// The pinned GSP firmware file name (specs/040-gsp-boot.md, "Firmware
+/// pin"). Read from the boot volume at runtime; never vendored, because the
+/// linux-firmware WHENCE entry carries no licence line.
+const FIRMWARE_NAME: &str = "gsp-570.144.bin";
+
+/// Where the loaded firmware buffer lives across the boot-services exit.
+/// A `static mut` for the same reason as `MMIO_TARGET`: the load runs while
+/// the allocator is alive, the verification runs after the exit.
+struct FwBuf {
+    valid: bool,
+    /// Address of the leaked buffer. The firmware identity-maps RAM, so this
+    /// address stays valid and reachable after the exit.
+    ptr: u64,
+    /// Length of the buffer in bytes.
+    len: u64,
+    /// FNV-1a 64-bit checksum of the buffer at load time.
+    checksum: u64,
+}
+
+static mut FW_BUF: FwBuf = FwBuf { valid: false, ptr: 0, len: 0, checksum: 0 };
+
+/// FNV-1a 64-bit checksum. Allocation-free and panic-free so the post-exit
+/// code can recompute it over the raw buffer.
+fn fnv1a64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Phase 4 prep (specs/040-gsp-boot.md): read the pinned GSP firmware file
+/// from the boot volume (the USB stick in production, the FAT image in QEMU)
+/// into a buffer that survives the boot-services exit, and print its size and
+/// checksum. A missing or unreadable file is reported and skipped: nothing
+/// else in this increment depends on it.
+fn load_firmware(say: &mut dyn FnMut(&str)) {
+    use uefi::proto::media::file::{File as _, FileAttribute, FileMode};
+
+    let handles = match boot::find_handles::<uefi::proto::media::fs::SimpleFileSystem>() {
+        Ok(h) => h,
+        Err(e) => {
+            say(&alloc::format!("fw: no simple file system handle ({e:?})\n"));
+            return;
+        }
+    };
+    let name = match uefi::CString16::try_from(FIRMWARE_NAME) {
+        Ok(n) => n,
+        Err(_) => {
+            say("fw: firmware name not encodable as UCS-2\n");
+            return;
+        }
+    };
+
+    let mut data: Option<Vec<u8>> = None;
+    for handle in handles {
+        let Ok(mut proto) =
+            boot::open_protocol_exclusive::<uefi::proto::media::fs::SimpleFileSystem>(handle)
+        else {
+            continue;
+        };
+        let Ok(mut volume) = proto.open_volume() else {
+            continue;
+        };
+        let Ok(file) = volume.open(&name, FileMode::Read, FileAttribute::empty()) else {
+            continue;
+        };
+        let Some(mut reader) = file.into_regular_file() else {
+            continue;
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        data = Some(out);
+        break;
+    }
+
+    match data {
+        Some(mut buf) => {
+            let len = buf.len();
+            let checksum = fnv1a64(&buf);
+            // Leak the buffer: the pool allocator is gone after the exit, but
+            // the memory it hands out stays valid and identity-mapped.
+            let ptr = buf.as_mut_ptr() as u64;
+            core::mem::forget(buf);
+            let t = core::ptr::addr_of_mut!(FW_BUF);
+            // SAFETY: FW_BUF is written once here, before the exit; the
+            // post-exit code only reads it.
+            unsafe {
+                (*t).valid = true;
+                (*t).ptr = ptr;
+                (*t).len = len as u64;
+                (*t).checksum = checksum;
+            }
+            say(&alloc::format!(
+                "fw: {FIRMWARE_NAME} loaded: {len} bytes, checksum {checksum:#018x}\n"
+            ));
+        }
+        None => say(&alloc::format!(
+            "fw: {FIRMWARE_NAME} not found on any volume; skipping\n"
+        )),
+    }
+}
+
 /// Print a decimal number on the raw UART without allocating (the global
 /// allocator is gone after the boot-services exit).
 fn write_dec(mut n: u64) {
@@ -232,6 +346,10 @@ fn main() -> Status {
 
         // Phase 2: find the GPU on the PCI bus and size its BARs.
         pci_scan(&mut say);
+
+        // Phase 4 prep: load the pinned GSP firmware file from the boot
+        // volume into a buffer that survives the exit below.
+        load_firmware(&mut say);
 
         // Hold the output readable before the hand-over (source: uefi 0.42
         // `src/boot.rs`, `stall`).
@@ -356,6 +474,33 @@ fn main() -> Status {
         platform::baremetal::write_com1(b"paging: CR3 restored\n");
     } else {
         platform::baremetal::write_com1(b"paging: no memory BAR found; skipping\n");
+    }
+
+    // Phase 4 prep (specs/040-gsp-boot.md): prove the firmware buffer loaded
+    // before the exit is still intact after it. Recompute the checksum over
+    // the raw buffer: allocation-free and panic-free.
+    {
+        let t = core::ptr::addr_of!(FW_BUF);
+        // SAFETY: FW_BUF was written once before the exit and never again.
+        let (valid, ptr, len, checksum) =
+            unsafe { ((*t).valid, (*t).ptr, (*t).len, (*t).checksum) };
+        if valid {
+            platform::baremetal::write_com1(b"fw: post-exit buffer at ");
+            write_hex(ptr);
+            platform::baremetal::write_com1(b" len=");
+            write_dec(len);
+            platform::baremetal::write_com1(b"\n");
+            // SAFETY: the buffer was leaked before the exit and never freed;
+            // ptr and len describe exactly what it covers.
+            let again = fnv1a64(unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) });
+            if again == checksum {
+                platform::baremetal::write_com1(b"fw: buffer intact across the exit\n");
+            } else {
+                platform::baremetal::write_com1(b"fw: CHECKSUM MISMATCH\n");
+            }
+        } else {
+            platform::baremetal::write_com1(b"fw: no firmware buffer; skipping\n");
+        }
     }
 
     // Runtime services survive the exit. Shut down so QEMU exits (source: uefi

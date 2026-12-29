@@ -11,6 +11,10 @@ cargo build -p boot --release --target x86_64-unknown-uefi
 
 mkdir -p build/efi/EFI/BOOT
 cp target/x86_64-unknown-uefi/release/boot.efi build/efi/EFI/BOOT/BOOTX64.EFI
+# Increment 10: a deterministic stand-in firmware file on the FAT image so
+# the boot app has something to read. The real 28 MB blob is not vendored
+# (no licence line in the linux-firmware WHENCE entry).
+python3 -c "import sys; sys.stdout.buffer.write(bytes((i*7+3)&0xFF for i in range(65536)))" > build/efi/gsp-570.144.bin
 cp -f /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd build/OVMF_VARS.fd
 
 set +e
@@ -65,6 +69,12 @@ grep -qF "paging: window1 mapped" build/serial.log \
 	|| { echo "FAIL: window 1 mapping line not found"; exit 1; }
 grep -qF "paging: BAR0[0x110000] via w1 =" build/serial.log \
 	|| { echo "FAIL: window 1 BAR0 read line not found"; exit 1; }
+# Increment 10: the firmware file must load from the FAT image and survive
+# the boot-services exit with its checksum intact.
+grep -q "fw: gsp-570.144.bin loaded" build/serial.log \
+	|| { echo "FAIL: firmware load line not found"; exit 1; }
+grep -q "fw: buffer intact across the exit" build/serial.log \
+	|| { echo "FAIL: firmware post-exit intact line not found"; exit 1; }
 grep -q "paging: CR3 restored" build/serial.log \
 	|| { echo "FAIL: CR3 restore line not found"; exit 1; }
 echo "PASS: banner + allocator + pci + BARs + gpu summary + bare-metal exit + ${ticks} timer ticks + paging/MMIO on serial, clean shutdown"

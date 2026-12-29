@@ -9,6 +9,9 @@ cargo build -p boot --release --target x86_64-unknown-uefi
 
 mkdir -p build/efi/EFI/BOOT
 cp target/x86_64-unknown-uefi/release/boot.efi build/efi/EFI/BOOT/BOOTX64.EFI
+# Increment 10: deterministic stand-in firmware file on the FAT image
+# (the real blob is not vendored; see specs/040-gsp-boot.md).
+python3 -c "import sys; sys.stdout.buffer.write(bytes((i*7+3)&0xFF for i in range(65536)))" > build/efi/gsp-570.144.bin
 # Fresh NVRAM copy each run: OVMF needs a writable VARS image.
 cp -f /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd build/OVMF_VARS.fd
 
