@@ -62,6 +62,10 @@ No boot code is written before the document exists.
    `exit_boot_services`, leaks the buffer into RAM, and after the exit
    recomputes its checksum over the raw buffer and reports it intact
    (increment 10). A missing or unreadable file is reported and skipped.
+   Confirmed on real hardware 2026-12-29: the load line appeared on the
+   screen and the machine powered off after the 5-second hold. The intact
+   verdict is not observable on a target without a serial port; the QEMU
+   test covers the verdict logic.
 
 ## Fallback
 

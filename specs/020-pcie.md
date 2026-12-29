@@ -60,7 +60,9 @@ Out: any GPU-specific register use beyond identification.
    firmware CR3 so the runtime shutdown reset still works. QEMU proves this
    against the dummy device at `00:01.0`, reading at both offset 0 and
    0x110000. The second window (increment 9) is proven by mapping the same
-   BAR a second time at `MMIO_VA2` and reading 0x110000 through it. On
+   BAR a second time at `MMIO_VA2` and reading 0x110000 through it. The same build (increments 8-10) ran on the real PC on 2026-12-29: the
+   firmware loaded from the stick and the machine powered off after the
+   5-second hold, which proves the post-exit chain ran without faulting. On
    2026-12-29 the same path ran on the real PC: it mapped the
    RTX 2070's BAR0 at `0x54000000`, read a register through the mapping, and
    shut down cleanly. Since increment 8 the window is mapped with 2 MiB

@@ -1,0 +1,25 @@
+2026-12-29 real-hardware run, increments 8-10 build
+(stick EFI/BOOT/BOOTX64.EFI md5 d0bffadf5a41a2058ef742e210111655,
+ stick root gsp-570.144.bin md5 7fa7b76167fdd0938f1a2159e2b3ed8e)
+
+Source: verbal confirmation from the operator after the run, not a photograph.
+
+Observed:
+- the screen showed the firmware load line (fw: gsp-570.144.bin loaded:
+  28542040 bytes, checksum 0x...)
+- the machine said "shutting down in 5 s" and powered off
+
+Not observed (the target has no serial port, and post-exit output goes only
+to the raw UART):
+- the post-exit lines: interrupts, paging, window 1, firmware-intact verdict
+
+What the clean 5-second shutdown proves:
+- the post-exit chain ran to completion without faulting, including the
+  2 MiB large-page mapping of the real BAR0 at 0x54000000, the window-1
+  mapping, and the checksum recomputation over the 28.5 MB firmware buffer
+- runtime reset SHUTDOWN was reached, so the machine powered off by itself
+
+What it does not prove:
+- the intact-vs-mismatch verdict of the firmware checksum: not observable on
+  a target without a serial port; the QEMU test covers the verdict logic
+- anything about GSP boot: the firmware was read into RAM, never executed
