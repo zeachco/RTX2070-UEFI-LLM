@@ -305,7 +305,12 @@ fn main() -> Status {
     write_hex(old_cr3);
     platform::baremetal::write_com1(b"\n");
 
-    if tgt_valid {
+    if tgt_valid && !platform::paging::can_map(tgt_base) {
+        // Increment 8: the MMIO window uses 2 MiB large pages, which need a
+        // 2 MiB-aligned BAR base. GPU BARs are aligned to their size, so this
+        // only fires on a device whose BAR layout breaks that rule.
+        platform::baremetal::write_com1(b"paging: BAR base not 2 MiB aligned; MMIO test skips\n");
+    } else if tgt_valid {
         platform::baremetal::write_com1(b"paging: mapping BAR at ");
         write_hex(tgt_base);
         platform::baremetal::write_com1(b" size=");

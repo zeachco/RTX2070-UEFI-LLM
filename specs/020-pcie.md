@@ -26,8 +26,11 @@ Out: any GPU-specific register use beyond identification.
   window from increment 7):
   - `init(bar_phys, bar_size)` builds a four-level page table that
     identity-maps 16 GiB of RAM with 1 GiB pages and maps the whole BAR
-    window (page by page, clamped to 16 MiB) cache-disabled at `MMIO_VA`,
-    then loads CR3.
+    window cache-disabled at `MMIO_VA` with 2 MiB large pages
+    (page-directory entries with PSE set; clamped to 1 GiB), then loads CR3.
+  - `can_map(bar_phys) -> bool` reports whether the BAR base is 2 MiB
+    aligned, the large-page requirement; the boot app skips the test when
+    it is not.
   - `read_mmio32(offset) -> u32` reads a 32-bit register from the mapped
     window; `offset` must be below the mapped size.
   - `read_cr3()` / `write_cr3(v)` save and restore the firmware page-table
@@ -55,8 +58,9 @@ Out: any GPU-specific register use beyond identification.
    against the dummy device at `00:01.0`, reading at both offset 0 and
    0x110000. On 2026-12-29 the same path ran on the real PC: it mapped the
    RTX 2070's BAR0 at `0x54000000`, read a register through the mapping, and
-   shut down cleanly. The window is capped at 16 MiB (BAR0); the 256 MiB VRAM
-   BAR needs a wider window or 2 MiB pages in phase 4/5. The BAR to map is
+   shut down cleanly. Since increment 8 the window is mapped with 2 MiB
+   large pages (one page directory = 1 GiB), so the 256 MiB VRAM BAR fits
+   the same window. The BAR to map is
    discovered by the PCI scan, which prefers an NVIDIA GPU's first memory BAR
    and otherwise takes the first memory BAR of any device. It is not a
    hardcoded address.
