@@ -183,9 +183,30 @@ Structures:
 
 ## Firmware
 
-- GSP-RM image for Turing: `gsp_tu10x.bin`, NVIDIA-signed, shipped in
-  linux-firmware. **[verify]** the exact file and version to use, and how to
-  load it into the WPR2 region from a bare-metal app (no OS firmware loader).
+Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
+
+- The GSP image for this card is `nvidia/tu102/gsp/gsp-570.144.bin`
+  (28,542,040 bytes). `WHENCE` links `nvidia/tu106/gsp -> ../tu102/gsp`, so
+  TU106 uses the tu102 directory; the entry's `Origin:` line is "gsp_tu10x.bin
+  from NVIDIA-Linux-x86_64-570.144.run". A second version,
+  `gsp-535.113.01.bin` (23,750,944 bytes, from the 535.113.01 run), also
+  exists; pin 570.144 because the open-iov GSP trace was observed on that
+  driver.
+- The booter is a separate file: `nvidia/tu102/gsp/bootloader-570.144.bin`
+  (4,196 bytes), plus `booter_load-570.144.bin` (59,272) and
+  `booter_unload-570.144.bin` (39,304) in the same directory.
+  `src/nvidia/arch/nvalloc/common/inc/gsp/gsp_fw_wpr_meta.h` carries
+  `sysmemAddrOfBootloader`, `sizeOfBootloader` and `bootloaderCodeOffset`
+  ("offsets inside the bootloader image needed by Booter"), so the booter
+  image lives in sysmem and the WPR metadata points at it.
+- License: the WHENCE entries for these blobs carry no `License:` line (the
+  repo grants explicit redistributable licenses for other vendors' firmware,
+  not for these). Do not copy the blobs into this repo. The boot app reads
+  the file from the USB stick before `exit_boot_services` (UEFI's Simple File
+  System protocol is available then), keeps the buffer in RAM across the
+  exit, and places it from there. **[verify]** the internal layout of
+  `gsp-570.144.bin` (where the GSP-RM ELF and its sections sit) and the role
+  of the `booter_load`/`booter_unload` files, before phase 4 code.
 - The image must be NVIDIA-signed; FWSEC on the GPU verifies the signature.
 
 ## Open questions (resolve before phase 4 code)
@@ -196,8 +217,10 @@ Structures:
    for this item: confirm the PRISCV and PGSP block bases when coding.
 2. WPR2 carve: struct layout is known (see prerequisite). Remaining: exact
    arithmetic and descriptor-write order from the full `kgspPopulateWprMeta_TU102`.
-3. How a bare-metal app obtains and places `gsp_tu10x.bin` (the OS driver uses
-   a firmware loader; we have none).
+3. ~~How a bare-metal app obtains the firmware~~ — resolved 2026-12-29: read
+   `gsp-570.144.bin` from the USB stick over UEFI's Simple File System before
+   the exit; see the Firmware section. Remaining: the placement arithmetic
+   (WPR2 carve) and the blob's internal layout.
 4. The RPC message format and the init RPC sequence (`kgspSendInitRpcs`).
 5. Whether Turing GSP needs any VBIOS-provided data (the FRTS offset comes
    from VBIOS; reading VBIOS is allowed, writing is not).
