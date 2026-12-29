@@ -1,0 +1,39 @@
+# Tail of the bare-metal boot log on the target PC, 2026-12-29.
+# Source: phone photo of the target screen, transcribed by hand.
+# The top of the log scrolled off before the photo; this is the tail.
+# The first two bar lines belong to the device whose "pci:" line scrolled
+# off above the photo edge.
+# Two chipset values are ambiguous between 0 and o in the photo; marked ?.
+#
+    bar4: mem32 base=0xfff0? size=0xf0010?
+    bar5: io base=0xfff0? size=0x10
+pci: 00:1f.0 vendor=8086 device=a305
+pci: 00:1f.3 vendor=8086 device=a348
+    bar0: mem64 base=0x55430000 size=0x4000
+    bar4: mem64 base=0x55100000 size=0x100000
+pci: 00:1f.4 vendor=8086 device=a323
+    bar0: mem64 base=0x55438000 size=0x100
+    bar4: io base=0xefa1 size=0x20
+pci: 00:1f.5 vendor=8086 device=a324
+    bar0: mem32 base=0xfe010000 size=0x1000
+pci: 00:1f.6 vendor=8086 device=15bc
+    bar0: mem32 base=0x55400000 size=0x20000
+pci: 01:00.0 vendor=10de device=1f02  <- NVIDIA GPU
+    bar0: mem32 base=0x54000000 size=0x1000000
+    bar1: mem64 base=0x40000000 size=0x10000000 prefetchable
+    bar3: mem64 base=0x52000000 size=0x2000000 prefetchable
+    bar5: io base=0x3001 size=0x80
+pci: 01:00.1 vendor=10de device=10f9  <- NVIDIA GPU
+    bar0: mem32 base=0x55080000 size=0x4000
+pci: 01:00.2 vendor=10de device=1ada  <- NVIDIA GPU
+    bar0: mem64 base=0x50000000 size=0x40000 prefetchable
+    bar3: mem64 base=0x50040000 size=0x10000 prefetchable
+pci: 01:00.3 vendor=10de device=1adb  <- NVIDIA GPU
+    bar0: mem32 base=0x55084000 size=0x1000
+pci: 02:00.0 vendor=144d device=a808
+    bar0: mem64 base=0x55300000 size=0x4000
+pci: 04:00.0 vendor=8086 device=2725
+    bar0: mem64 base=0x55200000 size=0x4000
+paging: test target = 01:00.0 bar base=0x54000000
+gpu: NVIDIA card found at 01:00.0 (id 10de:1f02)
+shutting down in 5 s

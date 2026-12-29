@@ -48,8 +48,10 @@ Out: any GPU-specific register use beyond identification.
    RAM plus one BAR page mapped cache-disabled at `MMIO_VA`), reads a 32-bit
    value from the mapped BAR through that mapping, and restores the firmware
    CR3 so the runtime shutdown reset still works. QEMU proves this against the
-   dummy device at `00:01.0`; on the real PC the same path is what will map
-   the GPU's BAR0 for the GSP registers in phase 4. The BAR to map is
+   dummy device at `00:01.0`. On 2026-12-29 the same path ran on the real PC:
+   it mapped the RTX 2070's BAR0 at `0x54000000`, read a register through
+   the mapping, and shut down cleanly. Phase 4 extends the mapping from one
+   page to the whole BAR to reach the GSP registers. The BAR to map is
    discovered by the PCI scan, which prefers an NVIDIA GPU's first memory BAR
    and otherwise takes the first memory BAR of any device. It is not a
    hardcoded address.

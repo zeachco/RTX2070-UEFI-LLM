@@ -218,3 +218,19 @@ Structures:
   TU10x).
 - NVIDIA developer forum, post by `foh` (2022-05-16): GSP hardware introduced
   with Turing; Volta and older have none.
+## Update 2026-12-29: target silicon and device ID
+
+The target card was seen from bare metal on 2026-12-29. It reports
+`10de:1f02` at `01:00.0`, with BAR0 at `0x54000000` (16 MiB).
+`/usr/share/hwdata/pci.ids` maps `1f02` to "TU106 [GeForce RTX 2070]", and
+the card's companion functions (`10f9`, `1ada`, `1adb`) are labelled TU106.
+Our earlier working assumption was TU104.
+
+**[verify]** per-silicon register offsets. The offsets collected in this
+document come from the `turing/tu102/` headers. The target is TU106. Before
+phase 4 code, re-check the NV_PGSP base (`0x110000` within BAR0) and the
+PRISCV base against TU106 sources.
+
+Also recorded: the GSP registers sit at BAR0 offset `0x110000` and beyond,
+outside the first 4 KiB page the paging module maps today. Reaching them
+needs whole-BAR mapping; that is the next increment.
