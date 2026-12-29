@@ -23,7 +23,7 @@ No boot code is written before the document exists.
 ## Firmware pin
 
 - Pinned 2026-12-29: `nvidia/tu102/gsp/gsp-570.144.bin` from
-  NVIDIA/linux-firmware (28,542,040 bytes). `WHENCE` links
+  NVIDIA/linux-firmware (28,542,040 bytes). Downloaded copy md5: `7fa7b76167fdd0938f1a2159e2b3ed8e` (verified 2026-12-29). `WHENCE` links
   `nvidia/tu106/gsp -> ../tu102/gsp`, so the TU106 card uses this file; the
   entry's `Origin:` line is "gsp_tu10x.bin from
   NVIDIA-Linux-x86_64-570.144.run". A 535.113.01 version also exists in the
