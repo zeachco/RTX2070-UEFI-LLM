@@ -26,11 +26,13 @@ use core::time::Duration;
 use uefi::prelude::*;
 
 /// How long to hold the machine on after the banner, so a reader on the
-/// serial cable can see the output before shutdown.
-const HOLD: Duration = Duration::from_secs(5);
+/// serial cable can see the output before shutdown. Raised from 5 s to 15 s
+/// on 2026-12-29 at the operator's request: the machine has never frozen on
+/// this hold, so the extra reading time is free.
+const HOLD: Duration = Duration::from_secs(15);
 
 /// The same hold, for the log line. Keep it in step with `HOLD`.
-const HOLD_MESSAGE: &str = "shutting down in 5 s\n";
+const HOLD_MESSAGE: &str = "hold: up to 15 s; press any key to shut down early\n";
 
 const BANNER: &str = concat!(
     "metal-RTX2070-runner phase 1: hello over serial\n",
@@ -285,6 +287,34 @@ fn load_firmware(say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Hold the screen up while a reader can read it. A key press ends the hold
+/// early; without a key the hold ends on its own after `HOLD`, so an
+/// unattended machine still powers off. Polls the UEFI simple text input
+/// (ConIn) every 100 ms; a firmware without ConIn just waits out the hold.
+fn hold_for_key_or_timeout(say: &mut dyn FnMut(&str)) {
+    let step = core::time::Duration::from_millis(100);
+    let mut elapsed = core::time::Duration::ZERO;
+    let Some(mut input) = boot::find_handles::<uefi::proto::console::text::Input>()
+        .ok()
+        .and_then(|mut handles| handles.pop())
+        .and_then(|handle| {
+            boot::open_protocol_exclusive::<uefi::proto::console::text::Input>(handle).ok()
+        })
+    else {
+        say("hold: no keyboard input handle; waiting out the hold\n");
+        boot::stall(HOLD);
+        return;
+    };
+    while elapsed < HOLD {
+        if input.read_key().ok().flatten().is_some() {
+            say("hold: key seen, shutting down now\n");
+            return;
+        }
+        boot::stall(step);
+        elapsed += step;
+    }
+}
+
 /// Print a decimal number on the raw UART without allocating (the global
 /// allocator is gone after the boot-services exit).
 fn write_dec(mut n: u64) {
@@ -354,7 +384,7 @@ fn main() -> Status {
         // Hold the output readable before the hand-over (source: uefi 0.42
         // `src/boot.rs`, `stall`).
         say(HOLD_MESSAGE);
-        boot::stall(HOLD);
+        hold_for_key_or_timeout(&mut say);
     }
 
     // Phase 1 increment 4 (specs/010-boot.md): leave the firmware behind.

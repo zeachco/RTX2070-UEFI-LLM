@@ -65,6 +65,10 @@ parted -s "$dev" mklabel gpt mkpart ESP fat32 1MiB 100% set 1 esp on
 mkfs.vfat -F32 -n METALRTX "$part"
 mount "$part" "$mnt"
 cp -r "$src" "$mnt/"
+# The pinned GSP firmware file lives next to the image, not in the repo: copy
+# it to the stick root when present, so a re-flash never loses it.
+fw="$PWD/build/gsp-570.144.bin"
+if [ -f "$fw" ]; then cp "$fw" "$mnt/"; fi
 sync
 umount "$mnt"
 ' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI"
