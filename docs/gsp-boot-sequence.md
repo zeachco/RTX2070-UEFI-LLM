@@ -88,12 +88,44 @@ The metadata struct itself is `GspFwWprMeta`, exactly 256 bytes
 and `revision = 1`; `verified` starts 0 and the Booter sets it to
 `0xa0a0a0a0a0a0a0a0` after locking the region in WPR2. Source: the header
 `src/nvidia/arch/nvalloc/common/inc/gsp/gsp_fw_wpr_meta.h` (layout diagram
-and field list) plus the function body above. **[verify]** the bare-metal
-sources for the six quantities the driver reads from VBIOS or GPU state
-instead of computing: `fbSize` (`kmemsysGetUsableFbSize_HAL`), the VBIOS MMU
-lock range (`memmgrReadMmuLock_HAL`), `frtsSize` (`kgspGetFrtsSize_HAL`), the
-WPR end margin (`kgspGetWprEndMargin`), and the two heap sizes
-(`kgspGetNonWprHeapSize`, `kgspGetFwHeapSize`).
+and field list) plus the function body above.
+
+The six quantities a bare-metal app cannot compute are resolved 2026-12-29
+from the Linux in-tree nova-core driver (`drivers/gpu/nova-core/`, the Rust
+reference named in the Sources section) and the C driver bodies:
+
+- `fbSize`: BAR0 register `NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE` at `0x100CE0`;
+  usable = `(lower_mag[9:4] << lower_scale[3:0])` MiB, and `* 15 / 16` when
+  bit 30 (ECC mode) is set. Sources: nova-core `fb/regs.rs` and
+  `fb/hal/tu102.rs` (`vidmem_size_gp102`); the C driver reads the same
+  register in `kern_mem_sys_gp102.c` (the newer GA102 path uses an
+  Ampere-only register that Turing does not have).
+- VGA workspace and `vbiosReservedOffset`: display fuse bit at BAR0 `0x21C04`
+  bit 0 (`NV_FUSE_STATUS_OPT_DISPLAY`, nova `regs.rs`, gm107 module);
+  `NV_PDISP_VGA_WORKSPACE_BASE` at `0x625F04` (address = bits 31:8 << 16,
+  valid = bit 3). nova-core `FbRanges::new`: base = end-of-FB minus 1 MiB;
+  with display enabled and the register valid, the workspace is end-of-FB
+  minus 128 KiB when the register address is below base, otherwise the
+  register address; without display, base. Turing publishes no MMU-lock
+  registers and the C `memmgrReadMmuLock` has no Turing body in the
+  published tree, so nova-core — which boots GSP on Turing — does not read
+  them either.
+- `frtsSize` = 1 MiB. Sources: `kgspGetFrtsSize_TU102` (hard-coded) and
+  nova-core `fb/hal/tu102.rs`.
+- WPR end margin = 0 on a clean first boot (no registry override, no boot
+  retries). Source: `kgspGetWprEndMargin_TU102`.
+- `nonWprHeapSize` = 1 MiB and PMU reserved = 0 on TU102. Source: nova-core
+  `fb/hal/tu102.rs`.
+- `fwHeapSize` = clamp(0 + 8 MiB base RM + 96 MiB one client +
+  align-up-1-MiB(96 KiB x ceil(fbSize / 1 GiB)), 64 MiB, 256 MiB). Sources:
+  the r570_144 firmware bindings in nova-core (`GSP_FW_HEAP_PARAM_*` and
+  `GSP_FW_HEAP_SIZE_OVERRIDE_LIBOS2_MIN/MAX_MB`) and
+  `LibosParams::wpr_heap_size`; the C equivalent is `_kgspCalculateFwHeapSize`
+  in `kernel_gsp.c`.
+
+The whole chain (frts, boot binary, firmware image, WPR2 heap, WPR2 region,
+non-WPR heap) in one place is nova-core `fb.rs`, `FbRanges::new`, and it
+matches the C arithmetic above.
 
 Then, in order:
 
@@ -244,9 +276,9 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
    registers, FALCON_OS (absolute `0x110080`, derived), and the RISC-V status
    register (`NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS`, `0x240`). Remaining
    for this item: confirm the PRISCV and PGSP block bases when coding.
-2. WPR2 carve: RESOLVED 2026-12-29 — the arithmetic and the 256-byte
-   `GspFwWprMeta` layout are in the prerequisite section above. Remaining:
-   the six VBIOS/GPU-state quantities listed there.
+2. WPR2 carve: RESOLVED 2026-12-29 — the arithmetic, the 256-byte
+   `GspFwWprMeta` layout and all six quantities a bare-metal app must read or
+   assume are in the prerequisite section above.
 3. ~~How a bare-metal app obtains the firmware~~ — resolved 2026-12-29: read
    `gsp-570.144.bin` from the USB stick over UEFI's Simple File System
    before the exit; the blob is a single RISC-V ELF copied whole to
