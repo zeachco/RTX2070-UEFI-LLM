@@ -56,7 +56,7 @@ mnt=$(mktemp -d)
 # shellcheck disable=SC2016 # the single-quoted block expands inside sh, not here
 $SUDO sh -c '
 set -eu
-dev=$1; part=$2; mnt=$3; src=$4
+dev=$1; part=$2; mnt=$3; src=$4; fwsrc=$5
 for p in "$dev"?*; do
 	if [ -b "$p" ]; then umount "$p" 2>/dev/null || true; fi
 done
@@ -66,12 +66,13 @@ mkfs.vfat -F32 -n METALRTX "$part"
 mount "$part" "$mnt"
 cp -r "$src" "$mnt/"
 # The pinned GSP firmware file lives next to the image, not in the repo: copy
-# it to the stick root when present, so a re-flash never loses it.
-fw="$PWD/build/gsp-570.144.bin"
-if [ -f "$fw" ]; then cp "$fw" "$mnt/"; fi
+# it to the stick root when present, so a re-flash never loses it. The path
+# arrives as an argument: pkexec changes the working directory, so $PWD
+# inside this block is not the repo.
+if [ -n "$fwsrc" ] && [ -f "$fwsrc" ]; then cp "$fwsrc" "$mnt/"; fi
 sync
 umount "$mnt"
-' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI"
+' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI" "$PWD/build/gsp-570.144.bin"
 rmdir "$mnt"
 
 echo "done: $dev is bootable (EFI/BOOT/BOOTX64.EFI on a FAT32 ESP)"
