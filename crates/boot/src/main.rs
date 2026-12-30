@@ -737,12 +737,7 @@ fn main() -> Status {
             let fb_reg = unsafe { platform::paging::read_mmio32(0x100CE0) };
             let fuse = unsafe { platform::paging::read_mmio32(0x21C04) };
             let ws = unsafe { platform::paging::read_mmio32(0x625F04) };
-            let mag = ((fb_reg >> 4) & 0xFF) as u64;
-            let scale = (fb_reg & 0xF) as u64;
-            let mut fb_size = (mag << scale) * gpu::wpr::MIB;
-            if fb_reg & (1 << 30) != 0 {
-                fb_size = fb_size / 16 * 15;
-            }
+            let fb_size = gpu::wpr::fb_size_from_reg(fb_reg);
             platform::baremetal::write_com1(b"carve: FB size register ");
             write_hex(fb_reg as u64);
             platform::baremetal::write_com1(b" -> ");
@@ -758,12 +753,7 @@ fn main() -> Status {
                 // the workspace register valid, the workspace is end-of-FB
                 // minus 128 KiB when the register address is below base,
                 // else the register address itself.
-                let base = fb_size - gpu::wpr::MIB;
-                let mut vga = base;
-                if fuse & 1 == 0 && ws & 8 != 0 {
-                    let addr = (((ws >> 8) & 0xFF_FFFF) << 16) as u64;
-                    vga = if addr < base { fb_size - 128 * 1024 } else { addr };
-                }
+                let vga = gpu::wpr::vga_workspace_base(fb_size, fuse, ws);
                 let t = core::ptr::addr_of!(FW_BUF);
                 let (fw_valid, fw_len) = unsafe { ((*t).valid, (*t).len) };
                 let t2 = core::ptr::addr_of!(FW_BUF2);

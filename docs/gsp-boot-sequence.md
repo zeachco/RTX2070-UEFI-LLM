@@ -157,7 +157,25 @@ Then, in order:
    metadata physical address.
    Source: `kgspBootstrap_TU102`; open-iov step 3 ("SEC2 Booter Load: boot ROM
    loads the signed RISC-V image into WPR2 and halts with MAILBOX0 = 0").
-   **[verify]** the Booter Load command encoding and the SEC2 interaction.
+   Resolved 2026-12-29/30 from `kernel_gsp_booter_tu102.c`
+   (`kgspExecuteBooterLoad_TU102`, MIT): the Booter Load is not a command
+   register write. It runs on the **SEC2 falcon**: reset SEC2
+   (`kflcnReset_HAL`), load the `booter_load-<ver>.bin` ucode onto SEC2,
+   put the physical address of the WPR metadata block in the SEC2 mailboxes
+   (`MAILBOX0 = LO32(addr)`, `MAILBOX1 = HI32(addr)`), execute the ucode,
+   and require `MAILBOX0 == 0` on return. The same file gives the roles of
+   the two booter files: `booter_load-<ver>.bin` builds and locks WPR2 and
+   places the images; `booter_unload-<ver>.bin` tears WPR2 down (GC6 /
+   suspend path), guarded by `kgspIsWpr2Up_HAL`. The ucode image itself is
+   a BINDATA archive: `kernel_gsp_booter.c` reads storages labelled IMAGE,
+   HEADER, SIG and PATCH_* and a 9-word header (`osCodeOffset/Size`,
+   `osDataOffset/Size`, `numApps`, `appCodeOffset/Size`,
+   `appDataOffset/Size`); the on-disk parser for that archive is not
+   published, so extracting the image from the raw file is still open.
+   The FWSEC FRTS command encoding stays **[verify]**:
+   `kvbiosPrepareFwsecCmd_HAL` / `kvbiosExecuteFwsecCmd_HAL` and the
+   `FALCON_APPLICATION_INTERFACE_DMEM_MAPPER_V3_CMD_FRTS` constant have no
+   published body.
 
 6. **Start the RISC-V core (FALCON_OS write).**
    `kflcnRegWrite_HAL(NV_PFALCON_FALCON_OS, pRiscvDesc->appVersion)`. Writing
@@ -266,8 +284,9 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
   ELF (`0x7F 0x45 0x4C 0x46`, class 2, `e_machine` `0xF3` = 243
   EM_RISCV, `e_type` `1` = ET_REL), so `sizeOfRadix3Elf` is the file size
   and placement means copying the whole blob to `gspFwOffset`.
-  **[verify]** the roles of the `booter_load`/`booter_unload` files
-  remain open before the Booter Load step.
+  Resolved 2026-12-29/30: see the Booter Load step above
+  (`kernel_gsp_booter_tu102.c`). The on-disk BINDATA archive parser for the
+  raw `booter_load-<ver>.bin` file remains open.
 - The image must be NVIDIA-signed; FWSEC on the GPU verifies the signature.
 - TLV wrappers: OPEN 2026-12-29. Linux `nova-core` does not read the raw
   bins: it requests `nvidia/<chip>/gsp/gsp.tlv` and

@@ -91,3 +91,31 @@ of the test.
   that the register reads and the sysmem write did not fault.
 - The bootloader-internal offsets, the signature and the app version.
 - Anything about GSP execution.
+## Follow-up (same day): the u32 shift bug the tests caught
+
+The first version of the VGA-workspace decode shifted in 32 bits before
+casting to 64: `(((ws >> 8) & 0xFF_FFFF) << 16) as u64`. The masked value
+can be up to 20 bits, so the shift overflows u32 and wraps: on a real
+8 GiB card the decoded address would have wrapped to a small number and
+the branch logic would have picked the wrong workspace base. The unit
+test for the "register address at or above base" branch caught it: the
+function returned the "below base" result instead. The fix casts before
+shifting: `(((ws >> 8) & 0xFF_FFFF) as u64) << 16`. The same expression
+appeared in the boot app and is now a single call to
+`gpu::wpr::vga_workspace_base`, so there is one tested copy.
+
+Lesson: any register field that is wider than 16 bits must be widened
+before shifting. Write the test for the "large address" branch first.
+
+## Follow-up: Booter Load encoding resolved
+
+`kernel_gsp_booter_tu102.c` (MIT) publishes `kgspExecuteBooterLoad_TU102`:
+the Booter Load runs on the SEC2 falcon. Reset SEC2, load the
+`booter_load-<ver>.bin` ucode, put the physical address of the WPR metadata
+block in SEC2 MAILBOX0 (low) and MAILBOX1 (high), execute, require
+MAILBOX0 == 0 on return. The same file gives the roles of
+`booter_load` (build and lock WPR2, place images) and `booter_unload`
+(tear WPR2 down). The ucode image is a BINDATA archive; its on-disk parser
+is not published, so extracting the image from the raw file is still open.
+The FWSEC FRTS command encoding stays open: `kvbiosPrepareFwsecCmd_HAL` and
+the `DMAPPER_V3_CMD_FRTS` constant have no published body.

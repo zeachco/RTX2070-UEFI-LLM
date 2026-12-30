@@ -123,6 +123,41 @@ pub fn compute_carve(
     }
 }
 
+/// Decode the usable framebuffer size from `NV_PFB_PRI_MMU_LOCAL_MEMORY_RANGE`
+/// (BAR0 `0x100CE0`): magnitude in bits 9:4, scale in bits 3:0, value in
+/// MiB; bit 30 set means ECC mode and the size is `* 15 / 16`.
+/// Source: nova-core `fb/hal/tu102.rs::vidmem_size_gp102`, C
+/// `kern_mem_sys_gp102.c`.
+pub fn fb_size_from_reg(v: u32) -> u64 {
+    let mag = ((v >> 4) & 0xFF) as u64;
+    let scale = (v & 0xF) as u64;
+    let mut size = (mag << scale) * MIB;
+    if v & (1 << 30) != 0 {
+        size = size / 16 * 15;
+    }
+    size
+}
+
+/// VGA workspace base from the display fuse (BAR0 `0x21C04`, bit 0) and the
+/// VGA workspace register (BAR0 `0x625F04`: address in bits 31:8 shifted up
+/// by 16, valid in bit 3). nova-core `FbRanges::new` branch logic: base is
+/// end-of-FB minus 1 MiB; with the display fuse set and the register valid,
+/// the workspace is end-of-FB minus 128 KiB when the register address is
+/// below base, else the register address itself.
+pub fn vga_workspace_base(fb_size: u64, fuse: u32, ws: u32) -> u64 {
+    let base = fb_size - MIB;
+    if fuse & 1 == 0 && ws & 8 != 0 {
+        let addr = (((ws >> 8) & 0xFF_FFFF) as u64) << 16;
+        if addr < base {
+            fb_size - 128 * 1024
+        } else {
+            addr
+        }
+    } else {
+        base
+    }
+}
+
 /// Where the two images live in system memory, as physical addresses.
 #[derive(Debug, Clone, Copy)]
 pub struct MetaImages {
@@ -227,6 +262,34 @@ mod tests {
         assert_eq!(c.frts_offset, align_down(VGA, K128) - FRTS_SIZE);
         // The heap size matches the formula for this framebuffer.
         assert_eq!(c.gsp_fw_heap_size, fw_heap_size(FB_8GIB));
+    }
+
+    #[test]
+    fn fb_size_register_decode() {
+        // Zero register (QEMU dummy BAR) decodes to zero.
+        assert_eq!(fb_size_from_reg(0), 0);
+        // mag = 128, scale = 6 -> 128 << 6 = 8192 MiB = 8 GiB.
+        assert_eq!(fb_size_from_reg(0x0000_0806), 8 * GIB);
+        // ECC mode (bit 30): 8 GiB becomes 7.5 GiB.
+        assert_eq!(fb_size_from_reg(0x4000_0806), 8 * GIB / 16 * 15);
+        // Only bits 9:4 and 3:0 matter; bit 30 is the ECC flag, so a value
+        // without it decodes mag = 255, scale = 0 to 255 MiB.
+        assert_eq!(fb_size_from_reg(0x0000_0FF0), (0xFF << 0) * MIB);
+    }
+
+    #[test]
+    fn vga_workspace_branches() {
+        let fb = 8 * GIB;
+        // Display fuse set (bit 0): base is end-of-FB minus 1 MiB.
+        assert_eq!(vga_workspace_base(fb, 1, 0), fb - MIB);
+        // Display disabled fuse but invalid register: still base.
+        assert_eq!(vga_workspace_base(fb, 0, 0), fb - MIB);
+        // Display enabled, register valid, address below base: 128 KiB below.
+        assert_eq!(vga_workspace_base(fb, 0, (0x1000 << 8) | 8), fb - 128 * 1024);
+        // Display enabled, register valid, address at or above base: the
+        // register address itself.
+        let addr = (((fb - 64 * 1024) >> 16) << 8) as u32;
+        assert_eq!(vga_workspace_base(fb, 0, addr | 8), fb - 64 * 1024);
     }
 
     #[test]
