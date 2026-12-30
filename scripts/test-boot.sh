@@ -16,6 +16,12 @@ cp target/x86_64-unknown-uefi/release/boot.efi build/efi/EFI/BOOT/BOOTX64.EFI
 # (no licence line in the linux-firmware WHENCE entry).
 python3 -c "import sys; sys.stdout.buffer.write(bytes((i*7+3)&0xFF for i in range(65536)))" > build/efi/gsp-570.144.bin
 cp -f /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd build/OVMF_VARS.fd
+# Phase 4 increment 2: the real bootloader image (4 KiB, on the stick in
+# production) goes on the FAT image when present, so the boot app has a
+# second image to load.
+if [ -f build/bootloader-570.144.bin ]; then
+	cp -f build/bootloader-570.144.bin build/efi/
+fi
 
 set +e
 timeout 300 qemu-system-x86_64 \
@@ -76,6 +82,14 @@ grep -qF "vram: copying" build/serial.log \
 	|| { echo "FAIL: vram copy line not found"; exit 1; }
 grep -qF "vram: readback of first" build/serial.log \
 	|| { echo "FAIL: vram readback line not found"; exit 1; }
+# Phase 4 increment 2: the carve step must run and, on QEMU (dummy BAR
+# reads zero), report the skip instead of a bogus layout.
+grep -qF "carve: FB size register" build/serial.log \
+	|| { echo "FAIL: carve FB size line not found"; exit 1; }
+grep -qF "carve: no usable FB size; skipping" build/serial.log \
+	|| { echo "FAIL: carve skip line not found"; exit 1; }
+grep -qF "fw: bootloader-570.144.bin loaded" build/serial.log \
+	|| { echo "FAIL: bootloader load line not found"; exit 1; }
 # Increment 10: the firmware file must load from the FAT image and survive
 # the boot-services exit with its checksum intact.
 grep -q "fw: gsp-570.144.bin loaded" build/serial.log \

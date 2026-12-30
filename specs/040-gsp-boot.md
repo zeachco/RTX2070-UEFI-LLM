@@ -71,6 +71,19 @@ No boot code is written before the document exists.
    and the first 1 MiB is read back and compared (`vram: readback of first N
    bytes: match` or `mismatch`). QEMU's dummy BAR stores writes, so the
    verdict there is match; on the target the verdict is UART-only. This
+6. Phase 4 increment 2 (2026-12-29): the boot app reads the FB size
+   register (`0x100CE0`), the display fuse (`0x21C04`) and the VGA workspace
+   register (`0x625F04`) through window 0, computes the WPR2 carve with the
+   host-tested arithmetic in `crates/gpu/src/wpr.rs`, builds the 256-byte
+   `GspFwWprMeta` in a sysmem page allocated before the exit, writes it
+   there and reads the magic back (`meta: 256 bytes at 0x...; magic ok`).
+   Both images are loaded (`fw: gsp-570.144.bin loaded`,
+   `fw: bootloader-570.144.bin loaded`) and copied into sysmem pages
+   (`sysmem: meta at ..., elf at ..., bootloader at ...`). When the FB size
+   register reads zero (QEMU's dummy BAR) the carve is skipped with
+   `carve: no usable FB size; skipping`. The bootloader-internal offsets and
+   the signature stay zero until the `.tlv` question in
+   `docs/gsp-boot-sequence.md` is resolved.
    proves the MMIO write path to VRAM before the real WPR2 placement
    (`gspFwOffset`) is implemented.
 

@@ -56,7 +56,7 @@ mnt=$(mktemp -d)
 # shellcheck disable=SC2016 # the single-quoted block expands inside sh, not here
 $SUDO sh -c '
 set -eu
-dev=$1; part=$2; mnt=$3; src=$4; fwsrc=$5
+dev=$1; part=$2; mnt=$3; src=$4; fwsrc=$5; blsrc=$6
 for p in "$dev"?*; do
 	if [ -b "$p" ]; then umount "$p" 2>/dev/null || true; fi
 done
@@ -70,9 +70,12 @@ cp -r "$src" "$mnt/"
 # arrives as an argument: pkexec changes the working directory, so $PWD
 # inside this block is not the repo.
 if [ -n "$fwsrc" ] && [ -f "$fwsrc" ]; then cp "$fwsrc" "$mnt/"; fi
+# Same policy for the pinned GSP bootloader image: on the stick, never
+# in the repo.
+if [ -n "$blsrc" ] && [ -f "$blsrc" ]; then cp "$blsrc" "$mnt/"; fi
 sync
 umount "$mnt"
-' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI" "$PWD/build/gsp-570.144.bin"
+' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI" "$PWD/build/gsp-570.144.bin" "$PWD/build/bootloader-570.144.bin"
 rmdir "$mnt"
 
 echo "done: $dev is bootable (EFI/BOOT/BOOTX64.EFI on a FAT32 ESP)"

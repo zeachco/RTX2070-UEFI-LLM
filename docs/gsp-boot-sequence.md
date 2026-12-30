@@ -269,6 +269,24 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
   **[verify]** the roles of the `booter_load`/`booter_unload` files
   remain open before the Booter Load step.
 - The image must be NVIDIA-signed; FWSEC on the GPU verifies the signature.
+- TLV wrappers: OPEN 2026-12-29. Linux `nova-core` does not read the raw
+  bins: it requests `nvidia/<chip>/gsp/gsp.tlv` and
+  `nvidia/<chip>/gsp/gsp_bootloader.tlv` (source: `gsp/fw.rs`,
+  `GspFirmware::new` -> `request_tlv`). The `.tlv` is a small container
+  (magic `NVFW`, then tag/length blocks: `VERS`, `FILE`, `SIZE`, `SIGN` for
+  the gsp; `VERS`, `CDOF`, `DAOF`, `MFOF`, `APPV`, `BLOB` for the
+  bootloader) and the `FILE` tag names the raw bin. Neither `gsp.tlv` nor
+  `gsp_bootloader.tlv` exists in linux-firmware master under
+  `nvidia/tu102/gsp/` (the directory holds only the raw `gsp-`,
+  `bootloader-`, `booter_load-`, `booter_unload-`, `gen_bootloader-` bins);
+  both URLs 404. The C driver fills the same meta fields from
+  `RM_RISCV_UCODE_DESC` (`monitorCodeOffset`, `manifestOffset`,
+  `dataOffset`, `appVersion`), but in the published
+  `open-gpu-kernel-modules` tree those fields are only read, never assigned
+  (`kernel_gsp_tu102.c:686-692` reads; no writer in `src/`). So the
+  bootloader-internal offsets and the signature blob have no published
+  source yet. Phase 4 increment 2 writes those meta fields as zero and
+  records this as an open item; the Booter Load step needs them resolved.
 
 ## Open questions (resolve before phase 4 code)
 
@@ -288,7 +306,13 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
 4. The RPC message format and the init RPC sequence (`kgspSendInitRpcs`).
 5. Whether Turing GSP needs any VBIOS-provided data (the FRTS offset comes
    from VBIOS; reading VBIOS is allowed, writing is not).
-6. Maturity caveat: some open-source Turing GSP paths are newer and less
+6. The `.tlv` wrappers and the bootloader-internal offsets
+   (`bootloaderCodeOffset`, `bootloaderDataOffset`,
+   `bootloaderManifestOffset`, `appVersion`, `sysmemAddrOfSignature`):
+   OPEN 2026-12-29, see the Firmware section. Zero-filled in the
+   increment 2 metadata block; must be resolved before the Booter Load
+   step.
+7. Maturity caveat: some open-source Turing GSP paths are newer and less
    battle-tested than Ampere. The proprietary driver does use GSP on Turing,
    so the hardware path is real, but expect to debug against real silicon.
 

@@ -212,6 +212,10 @@ fn pci_scan(say: &mut dyn FnMut(&str)) {
 /// linux-firmware WHENCE entry carries no licence line.
 const FIRMWARE_NAME: &str = "gsp-570.144.bin";
 
+/// The pinned GSP bootloader file name (specs/040-gsp-boot.md). Same
+/// runtime-read policy as the firmware: never vendored into the repo.
+const BOOTLOADER_NAME: &str = "bootloader-570.144.bin";
+
 /// Where the loaded firmware buffer lives across the boot-services exit.
 /// A `static mut` for the same reason as `MMIO_TARGET`: the load runs while
 /// the allocator is alive, the verification runs after the exit.
@@ -227,6 +231,24 @@ struct FwBuf {
 }
 
 static mut FW_BUF: FwBuf = FwBuf { valid: false, ptr: 0, len: 0, checksum: 0 };
+
+/// The bootloader buffer, same carry-across-the-exit pattern as `FW_BUF`.
+static mut FW_BUF2: FwBuf = FwBuf { valid: false, ptr: 0, len: 0, checksum: 0 };
+
+/// Physical addresses of the sysmem copies the WPR metadata block points
+/// at. Allocated before the boot-services exit; the post-exit code reads
+/// the images through the identity map at these addresses.
+#[derive(Clone, Copy)]
+struct SysmemImgs {
+    ok: bool,
+    elf_pa: u64,
+    elf_len: u64,
+    bl_pa: u64,
+    bl_len: u64,
+    meta_pa: u64,
+}
+
+static mut SYSMEM: SysmemImgs = SysmemImgs { ok: false, elf_pa: 0, elf_len: 0, bl_pa: 0, bl_len: 0, meta_pa: 0 };
 
 /// The GPU's VRAM BAR (the 64-bit prefetchable memory BAR) chosen for window 1
 /// by increment 11. Same carry-across-the-exit pattern as `MMIO_TARGET`.
@@ -255,7 +277,7 @@ fn fnv1a64(data: &[u8]) -> u64 {
 /// into a buffer that survives the boot-services exit, and print its size and
 /// checksum. A missing or unreadable file is reported and skipped: nothing
 /// else in this increment depends on it.
-fn load_firmware(say: &mut dyn FnMut(&str)) {
+fn load_image(name_str: &str, slot: *mut FwBuf, say: &mut dyn FnMut(&str)) {
     use uefi::proto::media::file::{File as _, FileAttribute, FileMode};
 
     let handles = match boot::find_handles::<uefi::proto::media::fs::SimpleFileSystem>() {
@@ -265,7 +287,7 @@ fn load_firmware(say: &mut dyn FnMut(&str)) {
             return;
         }
     };
-    let name = match uefi::CString16::try_from(FIRMWARE_NAME) {
+    let name = match uefi::CString16::try_from(name_str) {
         Ok(n) => n,
         Err(_) => {
             say("fw: firmware name not encodable as UCS-2\n");
@@ -310,8 +332,8 @@ fn load_firmware(say: &mut dyn FnMut(&str)) {
             // the memory it hands out stays valid and identity-mapped.
             let ptr = buf.as_mut_ptr() as u64;
             core::mem::forget(buf);
-            let t = core::ptr::addr_of_mut!(FW_BUF);
-            // SAFETY: FW_BUF is written once here, before the exit; the
+            let t = slot;
+            // SAFETY: the slot is written once here, before the exit; the
             // post-exit code only reads it.
             unsafe {
                 (*t).valid = true;
@@ -320,13 +342,84 @@ fn load_firmware(say: &mut dyn FnMut(&str)) {
                 (*t).checksum = checksum;
             }
             say(&alloc::format!(
-                "fw: {FIRMWARE_NAME} loaded: {len} bytes, checksum {checksum:#018x}\n"
+                "fw: {name_str} loaded: {len} bytes, checksum {checksum:#018x}\n"
             ));
         }
         None => say(&alloc::format!(
-            "fw: {FIRMWARE_NAME} not found on any volume; skipping\n"
+            "fw: {name_str} not found on any volume; skipping\n"
         )),
     }
+}
+
+/// Allocate `count` pages of loader data and return their address, or 0 with
+/// a line on the console when the allocation fails.
+fn alloc_pages_label(say: &mut dyn FnMut(&str), label: &str, count: usize) -> u64 {
+    match uefi::boot::allocate_pages(
+        uefi::boot::AllocateType::AnyPages,
+        uefi::boot::MemoryType::LOADER_DATA,
+        count,
+    ) {
+        Ok(p) => p.as_ptr() as u64,
+        Err(e) => {
+            say(&alloc::format!("sysmem: {label} allocation failed ({e:?})\n"));
+            0
+        }
+    }
+}
+
+/// Phase 4 increment 2 (specs/040-gsp-boot.md): allocate page-aligned
+/// sysmem buffers for the two images and the metadata block, and copy the
+/// images in, before the boot-services exit. The metadata block the
+/// Booter Load step will read lives at `SYSMEM.meta_pa`; the images live
+/// at `SYSMEM.elf_pa` / `SYSMEM.bl_pa`. On this platform the virtual
+/// address of UEFI-allocated memory equals its physical address (the
+/// post-exit identity map covers RAM; the increment 10 checksum run on
+/// real hardware confirmed allocated memory stays reachable at the same
+/// address after the exit).
+fn alloc_sysmem(say: &mut dyn FnMut(&str)) {
+    let t = core::ptr::addr_of!(FW_BUF);
+    let (fw_valid, fw_ptr, fw_len) = unsafe { ((*t).valid, (*t).ptr, (*t).len) };
+    let t2 = core::ptr::addr_of!(FW_BUF2);
+    let (bl_valid, bl_ptr, bl_len) = unsafe { ((*t2).valid, (*t2).ptr, (*t2).len) };
+    if !fw_valid || !bl_valid {
+        say("sysmem: firmware or bootloader missing; no copies made\n");
+        return;
+    }
+    let one = alloc_pages_label(say, "meta", 1);
+    if one == 0 {
+        return;
+    }
+    let elf_pages = fw_len.div_ceil(4096) as usize;
+    let elf = alloc_pages_label(say, "elf copy", elf_pages);
+    if elf == 0 {
+        return;
+    }
+    let bl_pages = bl_len.div_ceil(4096) as usize;
+    let bl = alloc_pages_label(say, "bootloader copy", bl_pages);
+    if bl == 0 {
+        return;
+    }
+    // SAFETY: fw_ptr/fw_len and bl_ptr/bl_len describe leaked buffers
+    // written once before the exit; the destinations are fresh UEFI
+    // allocations of at least the same size.
+    unsafe {
+        core::ptr::copy_nonoverlapping(fw_ptr as *const u8, elf as *mut u8, fw_len as usize);
+        core::ptr::copy_nonoverlapping(bl_ptr as *const u8, bl as *mut u8, bl_len as usize);
+    }
+    let t3 = core::ptr::addr_of_mut!(SYSMEM);
+    // SAFETY: SYSMEM is written once here, before the exit; the
+    // post-exit code only reads it.
+    unsafe {
+        (*t3).ok = true;
+        (*t3).elf_pa = elf;
+        (*t3).elf_len = fw_len;
+        (*t3).bl_pa = bl;
+        (*t3).bl_len = bl_len;
+        (*t3).meta_pa = one;
+    }
+    say(&alloc::format!(
+        "sysmem: meta at {one:#x}, elf at {elf:#x} ({fw_len} bytes), bootloader at {bl:#x} ({bl_len} bytes)\n"
+    ));
 }
 
 /// Hold the screen up while a reader can read it. A key press ends the hold
@@ -435,7 +528,9 @@ fn main() -> Status {
 
         // Phase 4 prep: load the pinned GSP firmware file from the boot
         // volume into a buffer that survives the exit below.
-        load_firmware(&mut say);
+        load_image(FIRMWARE_NAME, core::ptr::addr_of_mut!(FW_BUF), &mut say);
+        load_image(BOOTLOADER_NAME, core::ptr::addr_of_mut!(FW_BUF2), &mut say);
+        alloc_sysmem(&mut say);
 
         // Hold the output readable before the hand-over (source: uefi 0.42
         // `src/boot.rs`, `stall`).
@@ -628,6 +723,111 @@ fn main() -> Status {
                 platform::baremetal::write_com1(b"mismatch\n");
             } else {
                 platform::baremetal::write_com1(b"match\n");
+            }
+        }
+
+        // Phase 4 increment 2: the WPR2 carve and the metadata block. The FB
+        // size register, the display fuse and the VGA workspace register are
+        // read through window 0 (BAR0); the arithmetic lives in the gpu crate
+        // so it is unit-tested on the host (crates/gpu/src/wpr.rs). The
+        // metadata block is written to the sysmem page allocated before the
+        // exit; the Booter Load step (a later increment) reads it from there.
+        // QEMU's dummy BAR reads zero, so on QEMU the carve is skipped.
+        {
+            let fb_reg = unsafe { platform::paging::read_mmio32(0x100CE0) };
+            let fuse = unsafe { platform::paging::read_mmio32(0x21C04) };
+            let ws = unsafe { platform::paging::read_mmio32(0x625F04) };
+            let mag = ((fb_reg >> 4) & 0xFF) as u64;
+            let scale = (fb_reg & 0xF) as u64;
+            let mut fb_size = (mag << scale) * gpu::wpr::MIB;
+            if fb_reg & (1 << 30) != 0 {
+                fb_size = fb_size / 16 * 15;
+            }
+            platform::baremetal::write_com1(b"carve: FB size register ");
+            write_hex(fb_reg as u64);
+            platform::baremetal::write_com1(b" -> ");
+            write_dec(fb_size);
+            platform::baremetal::write_com1(b"\n");
+            if fb_size == 0 || fb_size >= 64 << 30 {
+                platform::baremetal::write_com1(
+                    b"carve: no usable FB size; skipping\n",
+                );
+            } else {
+                // VGA workspace base, nova-core FbRanges::new branch logic:
+                // base = end of FB minus 1 MiB; with the display fuse set and
+                // the workspace register valid, the workspace is end-of-FB
+                // minus 128 KiB when the register address is below base,
+                // else the register address itself.
+                let base = fb_size - gpu::wpr::MIB;
+                let mut vga = base;
+                if fuse & 1 == 0 && ws & 8 != 0 {
+                    let addr = (((ws >> 8) & 0xFF_FFFF) << 16) as u64;
+                    vga = if addr < base { fb_size - 128 * 1024 } else { addr };
+                }
+                let t = core::ptr::addr_of!(FW_BUF);
+                let (fw_valid, fw_len) = unsafe { ((*t).valid, (*t).len) };
+                let t2 = core::ptr::addr_of!(FW_BUF2);
+                let (bl_valid, bl_len) = unsafe { ((*t2).valid, (*t2).len) };
+                let c = gpu::wpr::compute_carve(fb_size, vga, fw_len, bl_len);
+                let line = |label: &[u8], v: u64| {
+                    platform::baremetal::write_com1(label);
+                    write_hex(v);
+                    platform::baremetal::write_com1(b" ");
+                };
+                platform::baremetal::write_com1(b"carve: vga=");
+                line(b"", c.vga_workspace_offset);
+                line(b"frts=", c.frts_offset);
+                line(b"boot=", c.boot_bin_offset);
+                line(b"fw=", c.gsp_fw_offset);
+                line(b"heap=", c.gsp_fw_heap_offset);
+                line(b"heapsize=", c.gsp_fw_heap_size);
+                line(b"wpr2=", c.gsp_fw_wpr_start);
+                line(b"nonwpr=", c.non_wpr_heap_offset);
+                line(b"wprend=", c.gsp_fw_wpr_end);
+                platform::baremetal::write_com1(b"\n");
+                if fw_valid && bl_valid {
+                    let t3 = core::ptr::addr_of!(SYSMEM);
+                    let sm = unsafe { *t3 };
+                    if sm.ok {
+                        let meta = gpu::wpr::build_meta(
+                            &c,
+                            gpu::wpr::MetaImages {
+                                elf_pa: sm.elf_pa,
+                                elf_len: fw_len,
+                                bootloader_pa: sm.bl_pa,
+                                bootloader_len: bl_len,
+                            },
+                        );
+                        // SAFETY: meta_pa is a fresh UEFI allocation of one
+                        // page, identity-mapped after the exit; the block is
+                        // 256 bytes, far below the page size.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                meta.as_ptr(),
+                                sm.meta_pa as *mut u8,
+                                meta.len(),
+                            );
+                        }
+                        // SAFETY: the same page; the magic sits at offset 0.
+                        let back = unsafe { (sm.meta_pa as *const u64).read_unaligned() };
+                        platform::baremetal::write_com1(b"meta: 256 bytes at ");
+                        write_hex(sm.meta_pa);
+                        platform::baremetal::write_com1(b"; magic ");
+                        if back == gpu::wpr::META_MAGIC {
+                            platform::baremetal::write_com1(b"ok\n");
+                        } else {
+                            platform::baremetal::write_com1(b"BAD\n");
+                        }
+                    } else {
+                        platform::baremetal::write_com1(
+                            b"meta: no sysmem page; skipping\n",
+                        );
+                    }
+                } else {
+                    platform::baremetal::write_com1(
+                        b"meta: firmware or bootloader missing; skipping\n",
+                    );
+                }
             }
         }
 

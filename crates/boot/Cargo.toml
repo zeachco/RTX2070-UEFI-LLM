@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 platform = { path = "../platform" }
+gpu = { path = "../gpu" }
 # Features (recommended set for a UEFI image, per the uefi crate docs):
 # - alloc:             find_handles and friends
 # - global_allocator:  UEFI pool allocator as the Rust global allocator
