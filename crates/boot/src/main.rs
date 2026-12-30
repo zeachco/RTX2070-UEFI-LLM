@@ -424,44 +424,94 @@ fn alloc_sysmem(say: &mut dyn FnMut(&str)) {
 
 /// Hold the screen up while a reader can read it. A key press ends the hold
 /// early; without a key the hold ends on its own after `HOLD`, so an
-/// unattended machine still powers off. Polls the UEFI simple text input
-/// (ConIn) every 100 ms; a firmware without ConIn just waits out the hold.
+/// unattended machine still powers off.
+///
+/// The wait is event-based, not a poll of `read_key`. The 2026-12-30
+/// real-hardware run froze in the poll: the board exposes five ConIn handles
+/// and its firmware blocks forever in ReadInput on one of them instead of
+/// returning NOT_READY, so a poll never came back (note
+/// `docs/notes/2026-12-30-hold-freeze-readinput.md`). Every ConIn handle
+/// also carries a WaitForKey event; waiting on those events beside a one-shot
+/// timer event bounds every round, so the cap can never hang and a key still
+/// ends the hold early. The key's value is not needed: any signal ends it.
 fn hold_for_key_or_timeout(say: &mut dyn FnMut(&str)) {
     let step = core::time::Duration::from_millis(100);
     let mut elapsed = core::time::Duration::ZERO;
-    // Open every ConIn handle, not just one: a board can expose more than one
-    // (a legacy shim and the real console) and the wrong one never reports
-    // keys. The 2026-12-29 real-hardware run waited out the whole hold with
-    // keys pressed, which is the symptom this covers; the handle count is
-    // printed so the next run can tell an empty list from a dead handle.
     let handles = boot::find_handles::<uefi::proto::console::text::Input>()
         .ok()
         .unwrap_or_default();
     say(&alloc::format!("hold: {} keyboard input handle(s)\n", handles.len()));
+
+    // Open every ConIn handle and take its WaitForKey event. The opened
+    // protocol stays open beside the event: the event belongs to the firmware
+    // driver behind that handle.
     let mut inputs = Vec::new();
+    let mut key_events: Vec<uefi::Event> = Vec::new();
     for handle in handles {
-        if let Ok(proto) =
+        let Ok(input) =
             boot::open_protocol_exclusive::<uefi::proto::console::text::Input>(handle)
-        {
-            inputs.push(proto);
+        else {
+            continue;
+        };
+        if let Ok(event) = input.wait_for_key_event() {
+            inputs.push(input);
+            key_events.push(event);
         }
     }
-    if inputs.is_empty() {
-        say("hold: no keyboard input handle; waiting out the hold\n");
+    say(&alloc::format!("hold: {} handle(s) gave a key event\n", key_events.len()));
+    if key_events.is_empty() {
+        say("hold: no key event; waiting out the hold\n");
         boot::stall(HOLD);
         return;
     }
+
+    // A timer event bounds every wait: a firmware whose key events never fire
+    // would otherwise hold the machine forever and the cap would die.
+    // SAFETY: no notify callback is registered, so nothing can run after the
+    // boot-services exit; the event object itself is inert memory by then.
+    let Ok(timer) = (unsafe {
+        boot::create_event(boot::EventType::TIMER, boot::Tpl::CALLBACK, None, None)
+    }) else {
+        say("hold: timer event refused; waiting out the hold\n");
+        boot::stall(HOLD);
+        return;
+    };
+
+    // The wait list is fixed for the whole hold: key events first, the timer
+    // last. Built once by moving the events in, because `Event` is not
+    // `Clone`; the timer sits at index `nkeys` for the cancel below.
+    let nkeys = key_events.len();
+    let mut wait_events: Vec<uefi::Event> = Vec::with_capacity(nkeys + 1);
+    wait_events.append(&mut key_events);
+    wait_events.push(timer);
+
+    let mut key_seen = false;
     while elapsed < HOLD {
-        for input in inputs.iter_mut() {
-            if input.read_key().ok().flatten().is_some() {
-                say("hold: key seen, shutting down now\n");
-                return;
-            }
+        // SAFETY: the timer was created above and is still open.
+        if boot::set_timer(&wait_events[nkeys], boot::TimerTrigger::Relative(step)).is_err() {
+            break;
         }
-        boot::stall(step);
-        elapsed += step;
+        // A key event index ends the hold; the timer index means the round
+        // passed without a key.
+        match boot::wait_for_event(&wait_events) {
+            Ok(index) if index < nkeys => {
+                key_seen = true;
+                break;
+            }
+            // The timer fired, or the firmware refused the wait: one logical
+            // round passed without a key.
+            Ok(_) | Err(_) => elapsed += step,
+        }
     }
-    say("hold: timeout reached, shutting down\n");
+    // SAFETY: element `nkeys` is the timer this function created; cancelling a
+    // timer that never fired is valid, and the hold ends either way.
+    let _ = boot::set_timer(&wait_events[nkeys], boot::TimerTrigger::Cancel);
+
+    if key_seen {
+        say("hold: key seen, shutting down now\n");
+    } else {
+        say("hold: timeout reached, shutting down\n");
+    }
 }
 
 /// Print a decimal number on the raw UART without allocating (the global

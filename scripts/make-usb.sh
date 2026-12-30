@@ -38,6 +38,10 @@ cp target/x86_64-unknown-uefi/release/boot.efi build/efi/EFI/BOOT/BOOTX64.EFI
 
 info=$(lsblk -ndo SIZE,MODEL "$dev" | tr -s ' ')
 echo "This erases ALL data on $dev ($info)."
+# Print the source image's md5 before the erase, and the stick's md5 after
+# the copy below, so a flash can be verified against the build on disk.
+srcmd5=$(md5sum "$PWD/build/efi/EFI/BOOT/BOOTX64.EFI" | cut -d' ' -f1)
+echo "source BOOTX64.EFI md5: $srcmd5"
 printf "Type the device name (%s) to continue: " "$name"
 read -r answer
 [ "$answer" = "$name" ] || { echo "aborted"; exit 1; }
@@ -56,7 +60,7 @@ mnt=$(mktemp -d)
 # shellcheck disable=SC2016 # the single-quoted block expands inside sh, not here
 $SUDO sh -c '
 set -eu
-dev=$1; part=$2; mnt=$3; src=$4; fwsrc=$5; blsrc=$6
+dev=$1; part=$2; mnt=$3; src=$4; fwsrc=$5; blsrc=$6; want=$7
 for p in "$dev"?*; do
 	if [ -b "$p" ]; then umount "$p" 2>/dev/null || true; fi
 done
@@ -74,8 +78,18 @@ if [ -n "$fwsrc" ] && [ -f "$fwsrc" ]; then cp "$fwsrc" "$mnt/"; fi
 # in the repo.
 if [ -n "$blsrc" ] && [ -f "$blsrc" ]; then cp "$blsrc" "$mnt/"; fi
 sync
+# Verify before unmounting: the app on the stick must be the app that was
+# built. A mismatch means the wrong binary got flashed, or a bad copy.
+got=$(md5sum "$mnt/EFI/BOOT/BOOTX64.EFI" | cut -d" " -f1)
+echo "stick  BOOTX64.EFI md5: $got"
+[ "$got" = "$want" ] || {
+	umount "$mnt"
+	echo "VERIFICATION FAILED: the stick does not carry the new build" >&2
+	exit 1
+}
+echo "verification OK: the stick carries the new build"
 umount "$mnt"
-' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI" "$PWD/build/gsp-570.144.bin" "$PWD/build/bootloader-570.144.bin"
+' sh "$dev" "$part" "$mnt" "$PWD/build/efi/EFI" "$PWD/build/gsp-570.144.bin" "$PWD/build/bootloader-570.144.bin" "$srcmd5"
 rmdir "$mnt"
 
 echo "done: $dev is bootable (EFI/BOOT/BOOTX64.EFI on a FAT32 ESP)"

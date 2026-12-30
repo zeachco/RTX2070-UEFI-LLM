@@ -41,6 +41,11 @@ at all, and the early exit is dead on this hardware. The 120 s cap then is
 the only mechanism, which is acceptable: reading the screen takes far less
 than two minutes.
 
+Addendum (2026-12-30): the next run did not wait out the cap. It froze in
+the poll: the firmware blocks in ReadInput on one of the five handles. The
+hold now waits on WaitForKey events instead; see
+`2026-12-30-hold-freeze-readinput.md`.
+
 ## Sources
 
 - Operator's report and request: 2026-12-29.
