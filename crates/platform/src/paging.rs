@@ -307,3 +307,40 @@ pub unsafe fn read_mmio32_w1(offset: u64) -> u32 {
     // as window 0's.
     unsafe { core::ptr::read_volatile((MMIO_VA2 + offset) as *const u32) }
 }
+
+/// Write a 32-bit value to the window 1 mapping at [`MMIO_VA2`].
+///
+/// Only valid after [`map_window1`]; writes through the cache-disabled mapping.
+///
+/// # Safety
+///
+/// [`map_window1`] must have run first, and `offset + 4` must be below the
+/// mapped size. The value goes to the device at the mapped BAR.
+pub unsafe fn write_mmio32_w1(offset: u64, v: u32) {
+    let mapped = core::ptr::addr_of!(MAPPED_BYTES1);
+    // SAFETY: MAPPED_BYTES1 was written by `map_window1` before any writer ran.
+    let mapped_bytes = unsafe { *mapped };
+    debug_assert!(offset + 4 <= mapped_bytes);
+    // SAFETY: MMIO_VA2 + offset is inside the cache-disabled BAR mapping
+    // installed by `map_window1`; this volatile write serves the same purpose
+    // as window 0's reads.
+    unsafe { core::ptr::write_volatile((MMIO_VA2 + offset) as *mut u32, v) }
+}
+
+/// Write an 8-bit value to the window 1 mapping at [`MMIO_VA2`].
+///
+/// Only valid after [`map_window1`]; writes through the cache-disabled mapping.
+///
+/// # Safety
+///
+/// [`map_window1`] must have run first, and `offset + 1` must be below the
+/// mapped size. The value goes to the device at the mapped BAR.
+pub unsafe fn write_mmio8_w1(offset: u64, v: u8) {
+    let mapped = core::ptr::addr_of!(MAPPED_BYTES1);
+    // SAFETY: MAPPED_BYTES1 was written by `map_window1` before any writer ran.
+    let mapped_bytes = unsafe { *mapped };
+    debug_assert!(offset < mapped_bytes);
+    // SAFETY: MMIO_VA2 + offset is inside the cache-disabled BAR mapping
+    // installed by `map_window1`.
+    unsafe { core::ptr::write_volatile((MMIO_VA2 + offset) as *mut u8, v) }
+}

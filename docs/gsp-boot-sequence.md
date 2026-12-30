@@ -66,9 +66,34 @@ the FRTS region (`frtsOffset`), the boot binary (`bootBinOffset`, 4K-aligned,
 size = `gspRmBootUcodeSize`), and the GSP-RM firmware ELF (`gspFwOffset`,
 64K-aligned), plus the system-memory addresses of both images. The WPR2 window
 itself is described to the GPU through the BAR0 registers
-`NV_PFB_PRI_MMU_WPR2_ADDR_HI/LO`. **[verify]** the exact carve arithmetic and
-the descriptor-write order from the full `kgspPopulateWprMeta_TU102` (the tail
-was truncated during extraction).
+`NV_PFB_PRI_MMU_WPR2_ADDR_HI/LO`. The carve arithmetic is resolved 2026-12-29
+from the full `kgspPopulateWprMeta_TU102` (upstream `main`,
+`src/nvidia/src/kernel/gpu/gsp/arch/turing/kernel_gsp_tu102.c`, fetched and
+read locally): the layout is computed top-down from `fbSize` (usable FB size,
+1M aligned) —
+
+- `vgaWorkspaceOffset` = end-of-FB minus the VGA workspace (or the VBIOS MMU
+  lock range, whichever is lower: `vbiosReservedOffset`);
+- `gspFwWprEnd` = `align_down(vbiosReservedOffset - wprEndMargin, 128K)`;
+- `frtsOffset` = `gspFwWprEnd - frtsSize`;
+- `bootBinOffset` = `align_down(frtsOffset - sizeOfBootloader, 4K)`;
+- `gspFwOffset` = `align_down(bootBinOffset - sizeOfRadix3Elf, 64K)`;
+- `gspFwHeapOffset` = `align_down(gspFwOffset - wprHeapSize, 1M)`;
+- `gspFwWprStart` = `gspFwHeapOffset - wprMetaSize` (256-byte meta rounded up
+  to 1M); `nonWprHeapOffset` = `gspFwWprStart - nonWprHeapSize`; and
+  `gspFwRsvdStart` = `nonWprHeapOffset`.
+
+The metadata struct itself is `GspFwWprMeta`, exactly 256 bytes
+(`ct_assert(sizeof(*pWprMeta) == 256)`), with `magic = 0xdc3aae21371a60b3`
+and `revision = 1`; `verified` starts 0 and the Booter sets it to
+`0xa0a0a0a0a0a0a0a0` after locking the region in WPR2. Source: the header
+`src/nvidia/arch/nvalloc/common/inc/gsp/gsp_fw_wpr_meta.h` (layout diagram
+and field list) plus the function body above. **[verify]** the bare-metal
+sources for the six quantities the driver reads from VBIOS or GPU state
+instead of computing: `fbSize` (`kmemsysGetUsableFbSize_HAL`), the VBIOS MMU
+lock range (`memmgrReadMmuLock_HAL`), `frtsSize` (`kgspGetFrtsSize_HAL`), the
+WPR end margin (`kgspGetWprEndMargin`), and the two heap sizes
+(`kgspGetNonWprHeapSize`, `kgspGetFwHeapSize`).
 
 Then, in order:
 
@@ -204,9 +229,13 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
   not for these). Do not copy the blobs into this repo. The boot app reads
   the file from the USB stick before `exit_boot_services` (UEFI's Simple File
   System protocol is available then), keeps the buffer in RAM across the
-  exit, and places it from there. **[verify]** the internal layout of
-  `gsp-570.144.bin` (where the GSP-RM ELF and its sections sit) and the role
-  of the `booter_load`/`booter_unload` files, before phase 4 code.
+  exit, and places it from there. The blob's internal layout is resolved
+  2026-12-29: `gsp-570.144.bin` is a single 64-bit little-endian RISC-V
+  ELF (`0x7F 0x45 0x4C 0x46`, class 2, `e_machine` `0xF3` = 243
+  EM_RISCV, `e_type` `1` = ET_REL), so `sizeOfRadix3Elf` is the file size
+  and placement means copying the whole blob to `gspFwOffset`.
+  **[verify]** the roles of the `booter_load`/`booter_unload` files
+  remain open before the Booter Load step.
 - The image must be NVIDIA-signed; FWSEC on the GPU verifies the signature.
 
 ## Open questions (resolve before phase 4 code)
@@ -215,12 +244,15 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
    registers, FALCON_OS (absolute `0x110080`, derived), and the RISC-V status
    register (`NV_PRISCV_RISCV_CORE_SWITCH_RISCV_STATUS`, `0x240`). Remaining
    for this item: confirm the PRISCV and PGSP block bases when coding.
-2. WPR2 carve: struct layout is known (see prerequisite). Remaining: exact
-   arithmetic and descriptor-write order from the full `kgspPopulateWprMeta_TU102`.
+2. WPR2 carve: RESOLVED 2026-12-29 — the arithmetic and the 256-byte
+   `GspFwWprMeta` layout are in the prerequisite section above. Remaining:
+   the six VBIOS/GPU-state quantities listed there.
 3. ~~How a bare-metal app obtains the firmware~~ — resolved 2026-12-29: read
-   `gsp-570.144.bin` from the USB stick over UEFI's Simple File System before
-   the exit; see the Firmware section. Remaining: the placement arithmetic
-   (WPR2 carve) and the blob's internal layout.
+   `gsp-570.144.bin` from the USB stick over UEFI's Simple File System
+   before the exit; the blob is a single RISC-V ELF copied whole to
+   `gspFwOffset`. Phase 4 increment 1 (2026-12-29) copies it to VRAM offset 0
+   through window 1 and reads a 1 MiB prefix back, proving the write path
+   before the real placement lands.
 4. The RPC message format and the init RPC sequence (`kgspSendInitRpcs`).
 5. Whether Turing GSP needs any VBIOS-provided data (the FRTS offset comes
    from VBIOS; reading VBIOS is allowed, writing is not).

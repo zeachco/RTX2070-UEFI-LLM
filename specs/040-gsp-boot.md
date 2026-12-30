@@ -66,6 +66,13 @@ No boot code is written before the document exists.
    screen and the machine powered off after the 5-second hold. The intact
    verdict is not observable on a target without a serial port; the QEMU
    test covers the verdict logic.
+5. Phase 4 increment 1 (2026-12-29): the loaded firmware ELF is copied into
+   the VRAM mapping through window 1 (`vram: copying N bytes to w1 offset 0`)
+   and the first 1 MiB is read back and compared (`vram: readback of first N
+   bytes: match` or `mismatch`). QEMU's dummy BAR stores writes, so the
+   verdict there is match; on the target the verdict is UART-only. This
+   proves the MMIO write path to VRAM before the real WPR2 placement
+   (`gspFwOffset`) is implemented.
 
 ## Fallback
 

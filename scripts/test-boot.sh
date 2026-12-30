@@ -69,6 +69,13 @@ grep -qF "paging: window1 mapped" build/serial.log \
 	|| { echo "FAIL: window 1 mapping line not found"; exit 1; }
 grep -qF "paging: BAR0[0x110000] via w1 =" build/serial.log \
 	|| { echo "FAIL: window 1 BAR0 read line not found"; exit 1; }
+# Phase 4 increment 1: the firmware image must be copied into the window 1
+# mapping and read back. QEMU's dummy BAR stores writes, so the verdict is
+# match there; on the target the verdict line goes only to the UART.
+grep -qF "vram: copying" build/serial.log \
+	|| { echo "FAIL: vram copy line not found"; exit 1; }
+grep -qF "vram: readback of first" build/serial.log \
+	|| { echo "FAIL: vram readback line not found"; exit 1; }
 # Increment 10: the firmware file must load from the FAT image and survive
 # the boot-services exit with its checksum intact.
 grep -q "fw: gsp-570.144.bin loaded" build/serial.log \

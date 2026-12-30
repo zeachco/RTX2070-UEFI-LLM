@@ -581,6 +581,56 @@ fn main() -> Status {
             platform::baremetal::write_com1(b"\n");
         }
 
+        // Phase 4 increment 1: place the firmware image into VRAM through
+        // window 1 and read a prefix back. kgspPopulateWprMeta_TU102 places
+        // this RISC-V ELF at gspFwOffset inside the WPR2 carve; offset 0 is
+        // the first step that proves the write path to real VRAM. VRAM writes
+        // are allowed by the rules (they forbid VBIOS, EEPROM and UEFI
+        // variables, not VRAM). The readback prefix is capped so the
+        // unattended machine does not spend tens of seconds on MMIO reads.
+        let w1_size = if vram { vbar_size } else { tgt_size };
+        let t = core::ptr::addr_of!(FW_BUF);
+        // SAFETY: FW_BUF was written once before the exit and never again.
+        let (fw_valid, fw_ptr, fw_len) = unsafe { ((*t).valid, (*t).ptr, (*t).len) };
+        if fw_valid && fw_len > 0 && fw_len <= w1_size {
+            platform::baremetal::write_com1(b"vram: copying ");
+            write_dec(fw_len);
+            platform::baremetal::write_com1(b" bytes to w1 offset 0\n");
+            let nwords = (fw_len / 4) as usize;
+            // SAFETY: the buffer was leaked before the exit and never freed;
+            // ptr and len describe exactly what it covers.
+            let src = unsafe { core::slice::from_raw_parts(fw_ptr as *const u32, nwords) };
+            for (i, w) in src.iter().enumerate() {
+                unsafe { platform::paging::write_mmio32_w1(i as u64 * 4, *w) };
+            }
+            let tail = fw_len % 4;
+            if tail > 0 {
+                // SAFETY: same buffer; the tail bytes sit at its end.
+                for k in 0..tail {
+                    let addr = fw_ptr.wrapping_add(nwords as u64 * 4 + k);
+                    let byte = unsafe { *(addr as *const u8) };
+                    unsafe { platform::paging::write_mmio8_w1(nwords as u64 * 4 + k, byte) };
+                }
+            }
+            let verify = core::cmp::min(fw_len, 1 << 20);
+            let vn = (verify / 4) as usize;
+            let mut mismatch = false;
+            for (i, w) in src.iter().enumerate().take(vn) {
+                let r = unsafe { platform::paging::read_mmio32_w1(i as u64 * 4) };
+                if r != *w {
+                    mismatch = true;
+                }
+            }
+            platform::baremetal::write_com1(b"vram: readback of first ");
+            write_dec(verify);
+            platform::baremetal::write_com1(b" bytes: ");
+            if mismatch {
+                platform::baremetal::write_com1(b"mismatch\n");
+            } else {
+                platform::baremetal::write_com1(b"match\n");
+            }
+        }
+
         // Restore the firmware page tables before the runtime shutdown below.
         platform::paging::write_cr3(old_cr3);
         platform::baremetal::write_com1(b"paging: CR3 restored\n");
