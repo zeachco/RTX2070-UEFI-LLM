@@ -306,6 +306,22 @@ Resolved 2026-12-29 against NVIDIA/linux-firmware `WHENCE`:
   bootloader-internal offsets and the signature blob have no published
   source yet. Phase 4 increment 2 writes those meta fields as zero and
   records this as an open item; the Booter Load step needs them resolved.
+  The TLV format itself is now fully documented: the kernel doc
+  `docs.kernel.org/gpu/nova/core/tlv.html` (fetched 2026-12-30) specifies
+  the `NVFW` magic, the tag/length/value blocks padded to 4 bytes, and
+  every tag used here. Careful: `CDOF` and `DAOF` appear in two tag
+  families with different meanings — in the *Booter Firmware* tags (the
+  `booter_load`/`booter_unload` containers) they are the falcon OS code and
+  data offsets (`os_code_offset`, `os_data_offset`), while in the *GSP
+  Bootloader* tags (the `gsp_bootloader` container) they are the code and
+  data offsets inside the GSP bootloader image, paired with `MFOF`
+  (manifest) and `APPV` (application version). The four meta fields this
+  project needs as zero come from the GSP Bootloader family. A second
+  source confirms the file list: nova-core `gsp/hal.rs`
+  `boot_firmware_files` requires `booter_load`/`booter_unload` for Turing
+  chipsets in addition to the gsp images. What is still missing is only
+  the container files themselves for tu102; with the spec in hand the
+  wrappers can be built once the four values and the signature are known.
 
 ## Open questions (resolve before phase 4 code)
 
