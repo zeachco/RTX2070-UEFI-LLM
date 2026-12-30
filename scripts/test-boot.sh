@@ -18,7 +18,7 @@ python3 -c "import sys; sys.stdout.buffer.write(bytes((i*7+3)&0xFF for i in rang
 cp -f /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd build/OVMF_VARS.fd
 
 set +e
-timeout 120 qemu-system-x86_64 \
+timeout 300 qemu-system-x86_64 \
 	-machine q35 -m 1G \
 	-drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
 	-drive if=pflash,format=raw,file=build/OVMF_VARS.fd \

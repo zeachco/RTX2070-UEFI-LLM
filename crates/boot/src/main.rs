@@ -27,12 +27,13 @@ use uefi::prelude::*;
 
 /// How long to hold the machine on after the banner, so a reader on the
 /// serial cable can see the output before shutdown. Raised from 5 s to 15 s
-/// on 2026-12-29 at the operator's request: the machine has never frozen on
-/// this hold, so the extra reading time is free.
-const HOLD: Duration = Duration::from_secs(15);
+/// on 2026-12-29, then to 120 s the same day at the operator's request: the
+/// machine has never frozen on this hold, so the extra reading time is free.
+/// A key press ends the hold early; this is the unattended cap.
+const HOLD: Duration = Duration::from_secs(120);
 
 /// The same hold, for the log line. Keep it in step with `HOLD`.
-const HOLD_MESSAGE: &str = "hold: up to 15 s; press any key to shut down early\n";
+const HOLD_MESSAGE: &str = "hold: up to 120 s; press any key to shut down early\n";
 
 const BANNER: &str = concat!(
     "metal-RTX2070-runner phase 1: hello over serial\n",
@@ -335,25 +336,39 @@ fn load_firmware(say: &mut dyn FnMut(&str)) {
 fn hold_for_key_or_timeout(say: &mut dyn FnMut(&str)) {
     let step = core::time::Duration::from_millis(100);
     let mut elapsed = core::time::Duration::ZERO;
-    let Some(mut input) = boot::find_handles::<uefi::proto::console::text::Input>()
+    // Open every ConIn handle, not just one: a board can expose more than one
+    // (a legacy shim and the real console) and the wrong one never reports
+    // keys. The 2026-12-29 real-hardware run waited out the whole hold with
+    // keys pressed, which is the symptom this covers; the handle count is
+    // printed so the next run can tell an empty list from a dead handle.
+    let handles = boot::find_handles::<uefi::proto::console::text::Input>()
         .ok()
-        .and_then(|mut handles| handles.pop())
-        .and_then(|handle| {
-            boot::open_protocol_exclusive::<uefi::proto::console::text::Input>(handle).ok()
-        })
-    else {
+        .unwrap_or_default();
+    say(&alloc::format!("hold: {} keyboard input handle(s)\n", handles.len()));
+    let mut inputs = Vec::new();
+    for handle in handles {
+        if let Ok(proto) =
+            boot::open_protocol_exclusive::<uefi::proto::console::text::Input>(handle)
+        {
+            inputs.push(proto);
+        }
+    }
+    if inputs.is_empty() {
         say("hold: no keyboard input handle; waiting out the hold\n");
         boot::stall(HOLD);
         return;
-    };
+    }
     while elapsed < HOLD {
-        if input.read_key().ok().flatten().is_some() {
-            say("hold: key seen, shutting down now\n");
-            return;
+        for input in inputs.iter_mut() {
+            if input.read_key().ok().flatten().is_some() {
+                say("hold: key seen, shutting down now\n");
+                return;
+            }
         }
         boot::stall(step);
         elapsed += step;
     }
+    say("hold: timeout reached, shutting down\n");
 }
 
 /// Print a decimal number on the raw UART without allocating (the global
